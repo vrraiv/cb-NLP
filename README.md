@@ -23,6 +23,27 @@ uv sync --extra transformers     # optional: torch / Hugging Face models (large)
 uv run python -m spacy download en_core_web_sm
 ```
 
+## Data
+
+```bash
+uv run python -m cb_nlp.ingest.bis   # ~130 MB download -> data/processed/bis_speeches.parquet
+uv run python -m cb_nlp.ingest.wcb   # ~35 MB download  -> data/processed/wcb_*.parquet
+```
+
+| Output | Source | Contents |
+|---|---|---|
+| `bis_speeches.parquet` | [BIS central bankers' speeches](https://www.bis.org/cbspeeches/download.htm) | ~21k speeches since 1996, full text. No institution field yet (only in `description`). |
+| `wcb_sentences.parquet` | [WCB](https://github.com/gtfintechlab/WorldsCentralBanks) `WCB_380k_sentences` | 380k sentences from policy-meeting minutes of 25 central banks, 1996–2024 |
+| `wcb_labeled.parquet` | WCB per-bank datasets | 25k hand-labeled sentences (stance, forward-looking, certainty) × 3 published train/val/test splits (`seed`) |
+
+Both sources are licensed for **noncommercial use only**; WCB is CC BY-NC-SA 4.0 (attribution,
+share-alike). Raw and processed data stay out of git.
+
+Known data-quality handling (see module docstrings): BIS speech dates with year typos are
+corrected from the URL publication date (`date_corrected`) or flagged (`date_suspect`); WCB dates
+are day-first, and documents whose release date precedes the meeting are flagged
+(`dates_inconsistent`, mostly Bank of England).
+
 ## Layout
 
 ```
