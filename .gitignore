@@ -1,0 +1,52 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Tooling caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Data and model artifacts (keep raw/processed corpora and weights out of git)
+data/raw/
+data/processed/
+data/interim/
+models/
+*.parquet
+*.pkl
+*.joblib
+*.pt
+*.bin
+*.safetensors
+
+# NLP resource downloads
+nltk_data/
+.cache/
+
+# Secrets / local config
+.env
+.env.*
+!.env.example
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Claude Code local settings and shared review notes
+.claude/settings.local.json
+REVIEW_NOTES.md

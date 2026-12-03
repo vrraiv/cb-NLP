@@ -1,0 +1,48 @@
+[project]
+name = "cb-nlp"
+version = "0.1.0"
+description = "NLP analysis of central bank communications"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    # data handling
+    "numpy>=2.0",
+    "pandas>=2.2",
+    "pyarrow>=17.0",
+    # collecting documents (statements, minutes, speeches)
+    "requests>=2.32",
+    "beautifulsoup4>=4.12",
+    "pdfplumber>=0.11",
+    # classical NLP
+    "nltk>=3.9",
+    "spacy>=3.8",
+    "scikit-learn>=1.5",
+    # visualization
+    "matplotlib>=3.9",
+    "seaborn>=0.13",
+]
+
+[project.optional-dependencies]
+# Transformer models (e.g. FinBERT, sentence embeddings). Large install; opt in with:
+#   uv sync --extra transformers
+transformers = [
+    "torch>=2.4",
+    "transformers>=4.44",
+    "sentence-transformers>=3.0",
+]
+
+[dependency-groups]
+dev = [
+    "ipykernel>=6.29",
+    "jupyterlab>=4.2",
+    "pytest>=8.3",
+    "ruff>=0.6",
+]
+
+[tool.uv]
+# This folder sits on a cloud-synced filesystem that rejects hardlinks from the uv cache.
+link-mode = "copy"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
