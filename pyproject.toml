@@ -46,13 +46,6 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/cb_nlp"]
 
-[tool.uv]
-# Hardlinking from the shared uv cache fails on this machine (Windows os error 396,
-# ERROR_CLOUD_FILE_INCOMPATIBLE_HARDLINKS): some cached files are already hardlinked
-# into another project's .venv inside a OneDrive sync root, and the Cloud Files driver
-# refuses further hardlinks to them. Copying avoids it.
-link-mode = "copy"
-
 [tool.ruff]
 line-length = 100
 target-version = "py312"
