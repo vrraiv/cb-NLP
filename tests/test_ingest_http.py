@@ -41,6 +41,12 @@ class FakeSession:
             raise item
         return item
 
+    def request(self, method, url, data=None, **kw):
+        self.posts = getattr(self, "posts", [])
+        if method == "POST":
+            self.posts.append((url, data))
+        return self.get(url, **kw)
+
 
 @pytest.fixture(autouse=True)
 def _no_sleep(monkeypatch):
@@ -121,3 +127,43 @@ def test_short_read_is_retried():
         }
     )
     assert c.get("http://a/x").content == b"0123456789"
+
+
+def test_post_goes_through_robots_and_sends_form_data():
+    c = client(
+        {
+            "http://a/robots.txt": FakeResp(200, b"User-agent: *\nDisallow: /no\n"),
+            "*": FakeResp(200, b"page"),
+        }
+    )
+    assert c.post("http://a/list.aspx", {"hdnYear": "2016"}).ok
+    assert c.session.posts == [("http://a/list.aspx", {"hdnYear": "2016"})]
+    assert "robots" in c.post("http://a/no", {}).error
+
+
+def test_robots_served_as_html_is_still_parsed_with_longest_match():
+    # Bank of Korea: robots.txt sent as text/html, "Disallow: /" then narrower Allows.
+    body = b"User-agent : *\nDisallow: /\nAllow: /eng/\nAllow: /portal/\n"
+    c = client(
+        {
+            "http://k/robots.txt": FakeResp(200, body, {"content-type": "text/html"}),
+            "*": FakeResp(200, b"page"),
+        }
+    )
+    assert c.get("http://k/eng/bbs/view.do?nttId=1").ok
+    assert "robots" in c.get("http://k/fileSrc/eng/x.pdf").error
+
+
+@pytest.mark.parametrize(
+    "resp, allowed",
+    [
+        (FakeResp(404, b"<html>not found</html>"), True),
+        (FakeResp(418, b"<html>Unauthorised</html>"), True),  # 4xx: unavailable -> allow
+        (FakeResp(200, b"<html><body>home page</body></html>"), True),  # no rule lines
+        (FakeResp(503, b""), False),  # 5xx: unreachable -> disallow
+        (requests.ConnectionError("down"), False),
+    ],
+)
+def test_robots_status_handling(resp, allowed):
+    c = client({"http://a/robots.txt": resp, "*": FakeResp(200, b"page")})
+    assert c.robots_allows("http://a/x") is allowed

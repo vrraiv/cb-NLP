@@ -15,13 +15,13 @@ from __future__ import annotations
 import logging
 import threading
 import time
-import urllib.robotparser
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 import requests
 
 from cb_nlp.ingest.download import USER_AGENT
+from cb_nlp.ingest.robots import RobotsRules, has_rules
 
 log = logging.getLogger(__name__)
 
@@ -72,7 +72,7 @@ class HttpClient:
         self._last: dict[str, float] = {}
         self._delay: dict[str, float] = {}  # robots.txt Crawl-delay per host
         self._lock = threading.Lock()
-        self._robots: dict[str, urllib.robotparser.RobotFileParser | None] = {}
+        self._robots: dict[str, RobotsRules] = {}
         self._blocked_streak: dict[str, int] = {}
 
     # -- politeness -------------------------------------------------------------------------
@@ -85,43 +85,53 @@ class HttpClient:
             self._last[host] = time.monotonic()
 
     def robots_allows(self, url: str) -> bool:
-        """True unless the host's robots.txt exists and disallows ``url`` for our agent.
+        """Apply the host's robots.txt to ``url`` under RFC 9309 (see ``cb_nlp.ingest.robots``).
 
-        A missing robots.txt (any non-200, or a 200 that is an HTML page, as some sites serve for
-        unknown paths) means no restrictions. If it cannot be fetched at all we do not guess:
-        the request is allowed, and the miss is logged.
+        A 200 with rule lines is parsed whatever its Content-Type; a 200 HTML page without rules
+        and any 4xx mean no restrictions; a 5xx or an unreachable robots.txt means disallow all,
+        so a transient outage never turns into crawling against the site's wishes.
         """
         parts = urlsplit(url)
         host = f"{parts.scheme}://{parts.netloc}"
         if host not in self._robots:
-            rp: urllib.robotparser.RobotFileParser | None = None
+            rules = RobotsRules.disallow_all()
             try:
                 self._throttle(parts.netloc)
                 r = self.session.get(f"{host}/robots.txt", timeout=self.timeout)
-                ctype = r.headers.get("content-type", "").lower()
                 body = r.text
-                if (
-                    r.status_code == 200
-                    and "html" not in ctype
-                    and "<html" not in body[:500].lower()
-                ):
-                    rp = urllib.robotparser.RobotFileParser()
-                    rp.parse(body.splitlines())
-                    delay = rp.crawl_delay(USER_AGENT) or rp.crawl_delay("*")
+                if r.status_code == 200 and has_rules(body):
+                    rules = RobotsRules(body)
+                    delay = rules.crawl_delay(USER_AGENT)
                     if delay:
-                        self._delay[parts.netloc] = float(delay)
-                else:
+                        self._delay[parts.netloc] = delay
+                elif r.status_code == 200 or 400 <= r.status_code < 500:
+                    rules = RobotsRules.allow_all()
                     log.info(
-                        "%s: no usable robots.txt (HTTP %s); no restrictions", host, r.status_code
+                        "%s: no robots.txt rules (HTTP %s); no restrictions", host, r.status_code
+                    )
+                else:
+                    log.warning(
+                        "%s: robots.txt HTTP %s; treating the host as disallowed",
+                        host,
+                        r.status_code,
                     )
             except requests.RequestException as e:
-                log.warning("%s: robots.txt unreachable (%s); proceeding without it", host, e)
-            self._robots[host] = rp
-        rp = self._robots[host]
-        return True if rp is None else rp.can_fetch(USER_AGENT, url)
+                log.warning("%s: robots.txt unreachable (%s); treating as disallowed", host, e)
+            self._robots[host] = rules
+        return self._robots[host].can_fetch(USER_AGENT, url)
 
     # -- fetching ---------------------------------------------------------------------------
     def get(self, url: str) -> Result:
+        return self._request("GET", url)
+
+    def post(self, url: str, data: dict[str, str]) -> Result:
+        """Form POST, e.g. an ASP.NET postback that a listing page itself performs.
+
+        Same throttling, robots.txt check, retries and block handling as ``get``.
+        """
+        return self._request("POST", url, data)
+
+    def _request(self, method: str, url: str, data: dict[str, str] | None = None) -> Result:
         host = urlsplit(url).netloc
         if self._blocked_streak.get(host, 0) >= BLOCKED_STREAK_LIMIT:
             return Result(
@@ -134,7 +144,9 @@ class HttpClient:
         for attempt in range(1, self.retries + 1):
             self._throttle(host)
             try:
-                with self.session.get(url, stream=True, timeout=self.timeout) as resp:
+                with self.session.request(
+                    method, url, data=data, stream=True, timeout=self.timeout
+                ) as resp:
                     body = b"".join(resp.iter_content(1 << 16))
                     ctype = resp.headers.get("content-type", "")
                     declared = resp.headers.get("content-length")
