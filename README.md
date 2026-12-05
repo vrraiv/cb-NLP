@@ -28,6 +28,7 @@ uv run python -m spacy download en_core_web_sm
 ```bash
 uv run python -m cb_nlp.ingest.bis   # ~130 MB download -> data/processed/bis_speeches.parquet
 uv run python -m cb_nlp.ingest.wcb   # ~35 MB download  -> data/processed/wcb_*.parquet
+uv run python -m cb_nlp.backup       # copy data/raw to backup_dir in .env (incremental, checksummed)
 ```
 
 | Output | Source | Contents |
