@@ -50,3 +50,6 @@ Thumbs.db
 # Claude Code local settings and shared review notes
 .claude/settings.local.json
 REVIEW_NOTES.md
+
+# Running ingestion findings (lives under data/ but data/ itself is not ignored wholesale)
+data/ingest_findings.md
