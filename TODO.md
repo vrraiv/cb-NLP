@@ -27,22 +27,40 @@ Open decisions and follow-ups for the data ingestion. Details for each bank are 
 - [ ] **Banco de México language.** Statements and minutes are being ingested in Spanish (all
   meetings) and English (from 2018-05-17), as separate `_en` subtypes. Decide which one
   analyses use, or whether to keep both.
+- [ ] **Banco de México minutes tables.** Charts and tables are removed from the minutes text,
+  and the forecast tables in statements are kept. Decide whether the tables are needed.
 - [ ] **Banco de México unscheduled meetings.**
   - 2016-02-17: the statement says "extraordinary meeting".
   - 2020-03-20: brought forward from 26 March.
-  - 2020-04-21: an extra decision with no label.
-- [ ] **Bank of Korea minutes (not started).** robots.txt allows only `/eng/` and a few other
-  paths. The full minutes and the 2015–21 decision PDFs are under `/fileSrc/`, which is
-  disallowed. Choose one:
-  - (a) ingest only the HTML that is allowed: full decisions from 2022, opening remarks from
-    2022-07, and the vote summary of each set of minutes;
-  - (b) ask BoK for permission or a data route;
-  - (c) drop BoK.
+  - 2020-04-21: an extra decision; its minutes say it was taken "fuera del calendario anunciado".
+- [ ] **Bank of Korea: documents that exist but robots.txt disallows.** We ingested everything
+  under `/eng/`:
+  - full decision statements from 2020-07-16;
+  - one-line decision stubs for 2015-01 to 2020-05 (`mp_decision_stub`);
+  - opening remarks from 2022-07-13;
+  - vote summaries for minutes from April 2018 (`minutes_vote_summary`).
+
+  These are attachments under `/fileSrc/`, which robots.txt disallows:
+  - **full minutes for all 105 meetings, 2015–2026** (PDF and HWP). This is the biggest gap.
+    The 34 minutes before April 2018 have no text at all.
+  - **full decision statements for the 53 meetings from 2015-01 to 2020-05**, including the
+    2020-03-16 emergency cut (PDF and Word).
+  - PDF/Word versions of the 52 later decisions, which duplicate the HTML; low priority.
+
+  Choose one:
+  - ask BoK for permission or a bulk export;
+  - accept the gap.
+
+  Separately, `/static/` viewer links and `file-cdn.bok.or.kr` copies exist but were not
+  requested. They should be treated as covered by the same restriction unless BoK says otherwise.
 - [ ] **RBI robots.txt.** It returns HTTP 418 instead of a robots file. We treat it as "no rules"
   (RFC 9309: a 4xx means unavailable). Confirm that you are comfortable with this.
 - [ ] **RBI scope.**
   - Should the 2015 Governor-only decisions (Jan 15, Mar 4) count as meetings?
-  - Should the 2015–16 researcher/analyst conference calls be kept alongside the media calls?
+  - Should the researcher/analyst conference calls be kept alongside the media calls? There
+    are 17: 2015–Aug 2016 and all of 2019. They are stored as `analyst_call_transcript`.
+  - The 2022-11-03 MPC meeting (report to Government under s.45ZN) is not in the meeting list.
+    It published no resolution or minutes.
 - [ ] **RBNZ.** Its firewall returns HTTP 403 to our client; the pages load in a browser.
   robots.txt also says `ai-train=no, use=reference`. Choose one:
   - postpone it;

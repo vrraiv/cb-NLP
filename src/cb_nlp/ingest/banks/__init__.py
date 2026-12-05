@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import importlib
 
-# Banks with an ingester. The plan's other six are added as their modules land.
-AVAILABLE = ("fed", "ecb", "boj", "rba", "snb", "norges")
+# Banks with an ingester.
+AVAILABLE = ("fed", "ecb", "boj", "rba", "snb", "norges", "banxico", "bok", "rbi")
 
 
 def load(code: str):
