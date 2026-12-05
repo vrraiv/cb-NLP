@@ -18,8 +18,10 @@ Open decisions and follow-ups for the data ingestion. Details for each bank are 
   - press-conference statements (video and slides only; one text version found, from 2022-09);
   - Executive Board minutes (2018);
   - "Summary of the Committee's deliberations" (from 2026).
-- [ ] **Bank of Canada.** Blocked by Akamai (HTTP 403) for our client; the pages load in a
-  browser. A local-import route is in progress (`boc.py`, uncommitted). Decide the long-term route.
+- [ ] **Bank of Canada gaps.** Rate statements are imported from your archive (97 of 97). Still
+  missing: 31 Summaries of Governing Council deliberations (2023+) and 61 press-conference
+  opening statements. Add those pages to the import, or accept the gap. Optionally strip the
+  "Information note" trailer from the statements.
 - [ ] **BIS speeches `bank` column.** Map the institution named in `description` to bank
   codes. Postponed until an analysis needs it.
 
@@ -53,6 +55,13 @@ Open decisions and follow-ups for the data ingestion. Details for each bank are 
 
   Separately, `/static/` viewer links and `file-cdn.bok.or.kr` copies exist but were not
   requested. They should be treated as covered by the same restriction unless BoK says otherwise.
+- [ ] **Bank of England source split.** `mp_summary_minutes` text comes from the PDFs for
+  2015-08 to 2021-06 (many HTML pages are summary-only) and from HTML from 2021-08. Keep, or use
+  PDFs throughout?
+- [ ] **Bank of England documents without a subtype.** The 2020-03-11 decision release and the
+  June 2020 "MPC decision press briefing" transcript are not ingested.
+- [ ] **Bank of England raw size.** 151 MB, mostly report pages fetched only to find the
+  press-conference PDF links. Keep or prune.
 - [ ] **RBI robots.txt.** It returns HTTP 418 instead of a robots file. We treat it as "no rules"
   (RFC 9309: a 4xx means unavailable). Confirm that you are comfortable with this.
 - [ ] **RBI scope.**
@@ -68,9 +77,19 @@ Open decisions and follow-ups for the data ingestion. Details for each bank are 
   - ask RBNZ;
   - drop it.
 
+### Macro data
+- [ ] **Placeholder role dates.** `watched` for US CPI and euro-area core HICP, and
+  `preferred_core` for core PCE, start on 2015-01-01 without a citing document.
+- [ ] **Real-time dates for core inflation.** No vintage source exists for Canadian or euro-area
+  core measures; they use release lags (23 and 4 days). Euro-area release dates are also
+  lag-based. Add a release-calendar source if precision matters.
+- [ ] **Euro-area OECD CPI cross-check.** Not built (needs the EA18/EA19/EA20 splice).
+- [ ] **Next series.** Exchange rates, sovereign yields, GDP growth; other economies.
+
 ## General
 - [ ] **Client identity.** BoC and RBNZ block our client (`cb-nlp/0.1` User-Agent plus the
   `requests` TLS fingerprint), not your IP; Tailscale isn't involved. Any change to how the client identifies
   itself is your decision.
-- [ ] **Licensing.** BIS and WCB are noncommercial only. RBNZ opts out of AI training. Check
+- [ ] **Licensing.** BIS and WCB are noncommercial only; the Bank of England allows
+  non-commercial academic reuse. RBNZ opts out of AI training. Check
   the terms before any commercial use or model training.

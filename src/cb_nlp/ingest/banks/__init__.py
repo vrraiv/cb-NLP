@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib
 
 # Banks with an ingester.
-AVAILABLE = ("fed", "ecb", "boj", "rba", "snb", "norges", "banxico", "bok", "rbi")
+AVAILABLE = ("fed", "ecb", "boj", "rba", "boc", "boe", "snb", "norges", "banxico", "bok", "rbi")
 
 
 def load(code: str):

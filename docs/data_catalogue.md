@@ -20,15 +20,19 @@ Open decisions about the gaps are in [`TODO.md`](../TODO.md). The plan and schem
 | Banco de México (`banxico`) | Complete (Spanish); English from 2018 | 97 | 333 | No press conferences; English starts 2018-05 |
 | Bank of Korea (`bok`) | **Partial: robots.txt** | 105 | 211 | Full minutes (all years) and full decisions before 2020-07 are disallowed |
 | Reserve Bank of India (`rbi`) | Complete | 75 | 328 | none of substance |
-| Bank of Canada (`boc`) | **Blocked** | – | – | Akamai 403 to our client; a local-import route is in progress |
+| Bank of Canada (`boc`) | Partial: local import | 97 | 97 | Rate statements only; no deliberations (2023+) or opening statements yet |
+| Bank of England (`boe`) | Complete | 104 | 209 | Two documents without a subtype (2020-03-11 release, June 2020 briefing) |
 | Reserve Bank of New Zealand (`rbnz`) | **Blocked** | – | – | Firewall 403 to our client; feasibility check only |
 | BIS central bankers' speeches | Complete | – | 20,878 speeches | No `bank` column yet |
 | WCB (World Central Banks) | Complete | – | 380,200 sentences | Corpus as published; ends 2024 |
 
 **Totals:**
-- 9 banks with 833 meetings;
-- 2,250 documents, about 55 million characters;
-- 14,889 press-conference speaker turns (RBI 5,764, Fed 5,307, ECB 2,496, RBA 1,289, SNB 33).
+- 11 banks with 1,034 meetings;
+- 2,556 documents, about 61 million characters;
+- 17,460 press-conference speaker turns (RBI 5,764, Fed 5,307, BoE 2,571, ECB 2,496, RBA 1,289,
+  SNB 33).
+
+Macroeconomic data (inflation so far) is described in [Macro data](#macro-data) below.
 
 ## How the data was collected
 
@@ -257,20 +261,48 @@ Source: rbi.org.in.
   - separate "Governor's opening remarks" pages at a few press conferences, because their text
     is in the transcripts.
 
-### Bank of Canada (`boc`): blocked
-- **What was tried:**
-  - robots.txt returns 200 and allows everything except `/wp-admin/`;
-  - every content URL returned **HTTP 403 "Access Denied"** from Akamai to our client: the
-    homepage, the rate-announcement pages, the sitemap, the RSS feed and the WP-JSON API.
-- **Cause:** the client, not the network. The pages load in a browser on the same machine,
-  and there is no VPN or exit node.
-- **What we have:** only the Valet data API answers, and it has rates, not text.
-- **In progress:** a local-import route (`boc.py`, uncommitted) that parses pages saved by
-  hand. Not yet built into the tables.
-- **Would cover:**
-  - rate announcements, about 8 a year;
-  - opening statements at Monetary Policy Report press conferences;
-  - the Summary of Governing Council deliberations, from 2023.
+### Bank of Canada (`boc`): local import
+| Type | Subtype | N | From | To | Median chars | Format |
+|---|---|---:|---|---|---:|---|
+| Statement | `fad_press_release` | 97 | 2015-01 | 2026-10 | 3,435 | text |
+
+- **Route.** bankofcanada.ca returns **HTTP 403** from Akamai to our client (the pages load in a
+  browser on the same machine). The statements come from an archive assembled by hand from the
+  Bank's press-release pages, imported with
+  `uv run python -m cb_nlp.ingest.banks.boc --import-dir <dir>` and built offline.
+- **Meeting list:** 97 meetings, 8 a year plus the unscheduled cuts of 2020-03-13 and 2020-03-27.
+  Announcement date equals decision date.
+- **Gaps (reported by the build):** 31 Summaries of Governing Council deliberations (2023-01 on)
+  and 61 press-conference opening statements (report meetings and March 2020 to 2023, every
+  meeting from 2024). `boc.py` can parse both once the pages are added to the import.
+- **Caveat:** every statement ends with an "Information note" (next announcement date), not
+  stripped.
+
+### Bank of England (`boe`)
+| Type | Subtype | N | From | To | Median chars | Format |
+|---|---|---:|---|---|---:|---|
+| Statement | `mp_summary_minutes` | 97 | 2015-08 | 2026-11 | 32,957 | PDF to 2021-06, then HTML |
+| Statement | `mp_decision` | 7 | 2015-01 | 2015-07 | 1,046 | HTML |
+| Minutes | `minutes` | 7 | 2015-01 | 2015-07 | 30,098 | PDF |
+| Press conference | `opening_remarks` | 49 | 2015-02 | 2026-11 | 9,636 | PDF |
+| Press conference | `pressconf_transcript` | 49 | 2015-02 | 2026-11 | 43,490 | PDF |
+
+- **Meeting list:** 104 meetings from the site's sitemap; dates are read from each page, never the
+  URL. Matches the Bank's own voting history (`mpcvoting.xlsx`, kept in the raw store) meeting for
+  meeting.
+- **Unscheduled:** 2020-03-10 (announced 03-11) and 2020-03-19.
+- **Dates:** from August 2015 the summary and minutes are one release, the day after the meeting
+  ends. Before that the decision came the day after the meeting and the minutes two weeks later.
+  The May 2015 decision was published on 11 May, after the general election.
+- **Expected-empty cells:** the split pre-August-2015 subtypes; press conferences only at
+  Inflation Report / Monetary Policy Report meetings (Feb/May/Aug/Nov to 2025, Feb/Apr/Jul/Nov in
+  2026) and on 2020-03-11.
+- **Turns:** 2,571 (871 journalist, 1,487 official, 190 moderator, 23 unknown). Officials'
+  answers are often unlabelled in the source, so they are `official` with no name. Questions are
+  unlabelled in the 2017-11, 2018-05 and 2018-08 transcripts.
+- **Not ingested:** the 2020-03-11 decision release (`/news/`), the June 2020 "press briefing"
+  transcript, and the Inflation/Monetary Policy Reports themselves.
+- **Terms:** the Bank keeps copyright; non-commercial academic reuse is typically permitted.
 
 ### Reserve Bank of New Zealand (`rbnz`): blocked
 - **What was tried:** a feasibility check only. robots.txt returned 200 and allows our client.
@@ -308,5 +340,37 @@ Source: rbi.org.in.
   Filter on `doc_subtype` when comparing banks.
 - **Short texts.** Flagged documents (`short_text`, `parse_warning`, `date_mismatch`,
   `no_release_date`) are kept, not dropped.
-- **Licences.** Bank documents are public with attribution. BIS and WCB are noncommercial
-  only. RBNZ opts out of AI training.
+- **Licences.** Bank documents are public with attribution. The Bank of England keeps copyright
+  and typically permits non-commercial academic reuse. BIS and WCB are noncommercial only. RBNZ
+  opts out of AI training.
+
+## Macro data
+
+Design: [`macro_data_schema.md`](macro_data_schema.md). Code: `src/cb_nlp/ingest/macro/`.
+Fetch with `uv run python -m cb_nlp.ingest.macro`, build with
+`uv run python -m cb_nlp.ingest.macro.build`. Raw files are in `data/raw/macro/` with their own
+manifest; API keys come from `.env` and are redacted from everything stored.
+
+| Table | Rows | Contents |
+|---|---:|---|
+| `macro_series` | 29 | one row per series: source, code, frequency, units, seasonal adjustment |
+| `macro_series_roles` | 17 | the role a bank gives a series (`target`, `preferred_core`, `watched`), with dates and citations |
+| `macro_observations` | 41,092 | values by period and vintage; `known_from` is the first date a value was public |
+| `macro_releases` | 133 | Statistics Canada release dates |
+| `meeting_macro` | 2,740 | for each Fed, ECB and BoC meeting, the latest value of each series known before the announcement |
+
+| Economy | Headline | Core | Vintages |
+|---|---|---|---|
+| US | CPI, PCE (FRED) | core CPI, core PCE | ALFRED, all six series |
+| Canada | CPI (Statistics Canada) | CPIX (preferred to 2016), CPI-trim and CPI-median (from 2017) | headline from OECD revision editions; core none |
+| Euro area | HICP, geo EA (Eurostat) | HICP excluding energy, food, alcohol and tobacco | headline from the ECB Real-Time Database; core none |
+
+- **Roles:** PCE is the Fed's target; CPI is `watched`. HICP is the ECB's target; core HICP is
+  `watched`. CPI-common is not included.
+- **Approximate dates (flagged `known_from_approx`):** core series without vintages use release
+  lags (Canada 23 days, euro area 4 days); OECD editions count from the first day of the next
+  month; Canadian release dates before 2007 use the lag rule.
+- **Same-day releases** are excluded from `meeting_macro` and flagged.
+- **Revisions:** at Fed meetings the as-known core PCE inflation differs from today's figure by
+  0.14 pp on average (up to 0.66); ECB headline HICP 0.03 (up to 0.29); Canadian CPI is
+  essentially unrevised.

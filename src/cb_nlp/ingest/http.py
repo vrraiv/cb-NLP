@@ -131,7 +131,17 @@ class HttpClient:
         """
         return self._request("POST", url, data)
 
-    def _request(self, method: str, url: str, data: dict[str, str] | None = None) -> Result:
+    def post_json(self, url: str, payload: object) -> Result:
+        """JSON POST (e.g. Statistics Canada WDS). Same politeness and block handling as ``get``."""
+        return self._request("POST", url, json=payload)
+
+    def _request(
+        self,
+        method: str,
+        url: str,
+        data: dict[str, str] | None = None,
+        json: object | None = None,
+    ) -> Result:
         host = urlsplit(url).netloc
         if self._blocked_streak.get(host, 0) >= BLOCKED_STREAK_LIMIT:
             return Result(
@@ -144,8 +154,9 @@ class HttpClient:
         for attempt in range(1, self.retries + 1):
             self._throttle(host)
             try:
+                kwargs = {"json": json} if json is not None else {}
                 with self.session.request(
-                    method, url, data=data, stream=True, timeout=self.timeout
+                    method, url, data=data, stream=True, timeout=self.timeout, **kwargs
                 ) as resp:
                     body = b"".join(resp.iter_content(1 << 16))
                     ctype = resp.headers.get("content-type", "")
