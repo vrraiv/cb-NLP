@@ -86,10 +86,11 @@ def normalize_text(s: str) -> str:
 @dataclass(frozen=True)
 class Meeting:
     bank: str
-    start_date: date
+    start_date: date | None  # None where the bank publishes no historical calendar giving it
     decision_date: date
     unscheduled: bool
     calendar_source: str
+    announcement_date: date | None = None  # when the decision was publicly released
 
     @property
     def meeting_id(self) -> str:
@@ -242,6 +243,15 @@ class Store:
         if not (self.force or refresh) and url in self._ok and dest.exists():
             self.stats["cached"] += 1
             return dest.read_bytes()
+        if not (self.force or refresh) and url in self._ok and not dest.exists():
+            # same URL already stored under another raw path (one page feeding two documents)
+            src = self._ok[url].get("raw_path")
+            src_path = ROOT / src if src else None
+            if src_path is not None and src_path.exists():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(src_path.read_bytes())
+                self.stats["cached"] += 1
+                return dest.read_bytes()
 
         assert self.http is not None
         res = self.http.get(url)

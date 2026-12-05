@@ -37,6 +37,7 @@ MEETINGS_SCHEMA = pa.schema(
         ("bank", pa.string()),
         ("start_date", pa.date32()),
         ("decision_date", pa.date32()),
+        ("announcement_date", pa.date32()),
         ("unscheduled", pa.bool_()),
         ("calendar_source", pa.string()),
     ]
@@ -84,7 +85,9 @@ class BankBuild:
     meeting_objs: list[Meeting] = field(default_factory=list)
 
 
-def document_flags(ref: DocRef, text: str, release: date | None, stated, warnings) -> list[str]:
+def document_flags(
+    ref: DocRef, text: str, release: date | None, stated, warnings, announced: date | None = None
+) -> list[str]:
     flags = []
     if len(text) < SHORT_TEXT:
         flags.append("short_text")
@@ -92,7 +95,7 @@ def document_flags(ref: DocRef, text: str, release: date | None, stated, warning
         flags.append("no_release_date")
     elif release < ref.meeting_date:
         flags.append("release_before_meeting")
-    if stated is not None and stated[1] != ref.meeting_date:
+    if stated is not None and stated[1] not in (ref.meeting_date, announced):
         flags.append("date_mismatch")
     if _BOILERPLATE_RE.search(text):
         flags.append("boilerplate")
@@ -112,10 +115,12 @@ def build_bank(mod: BankModule, store: Store, start: date, end: date) -> BankBui
                 "start_date": m.start_date,
                 "decision_date": m.decision_date,
                 "unscheduled": m.unscheduled,
+                "announcement_date": m.announcement_date or m.decision_date,
                 "calendar_source": m.calendar_source,
             }
         )
     seen: set[str] = set()
+    ann = {m.meeting_id: m.announcement_date for m in disc.meetings}
     for ref in disc.refs:
         if ref.doc_id in seen:
             raise ValueError(f"duplicate doc_id {ref.doc_id}")
@@ -130,7 +135,9 @@ def build_bank(mod: BankModule, store: Store, start: date, end: date) -> BankBui
             out.parse_errors.append((ref, f"{type(e).__name__}: {e}"))
             continue
         release = parsed.release_date or ref.release_date
-        flags = document_flags(ref, parsed.text, release, parsed.stated_dates, parsed.warnings)
+        flags = document_flags(
+            ref, parsed.text, release, parsed.stated_dates, parsed.warnings, ann.get(ref.meeting_id)
+        )
         out.documents.append(
             {
                 "doc_id": ref.doc_id,
@@ -214,6 +221,7 @@ def completeness(mod: BankModule, build: BankBuild, today: date) -> tuple[list[s
     present = {d["doc_id"] for d in build.documents}
     cells: dict[tuple[int, str], dict[str, int]] = defaultdict(lambda: {"ok": 0, "gap": 0, "na": 0})
     problems: list[str] = []
+    reasons: dict[str, list[str]] = defaultdict(list)
     from cb_nlp.ingest.banks.base import doc_id
 
     n_meet: dict[int, int] = defaultdict(int)
@@ -231,11 +239,12 @@ def completeness(mod: BankModule, build: BankBuild, today: date) -> tuple[list[s
                 c["ok"] += 1
             elif why:
                 c["na"] += 1
+                reasons[why].append(did)
             else:
                 c["gap"] += 1
                 problems.append(f"GAP {did}")
     subtypes = [st for _dt, st in mod.DOC_SUBTYPES]
-    lines = [f"[{mod.CODE}] year  mtgs  " + "  ".join(f"{st:>16}" for st in subtypes)]
+    lines = [f"[{mod.CODE}] year  mtgs  " + "  ".join(f"{st:>18}" for st in subtypes)]
     tot = {st: {"ok": 0, "gap": 0, "na": 0} for st in subtypes}
     for y in sorted(n_meet):
         parts = []
@@ -245,14 +254,19 @@ def completeness(mod: BankModule, build: BankBuild, today: date) -> tuple[list[s
                 tot[st][k] += c[k]
             need = c["ok"] + c["gap"]
             cell = f"{c['ok']}/{need}" + (f" ({c['na']} n/a)" if c["na"] else "")
-            parts.append(f"{cell:>16}")
+            parts.append(f"{cell:>18}")
         lines.append(f"[{mod.CODE}] {y}  {n_meet[y]:>4}  " + "  ".join(parts))
     parts = []
     for st in subtypes:
         c = tot[st]
         cell = f"{c['ok']}/{c['ok'] + c['gap']}" + (f" ({c['na']} n/a)" if c["na"] else "")
-        parts.append(f"{cell:>16}")
+        parts.append(f"{cell:>18}")
     lines.append(f"[{mod.CODE}] ALL   {sum(n_meet.values()):>4}  " + "  ".join(parts))
+    lines.append("  n/a reasons (declared by rule; ids listed when 6 or fewer):")
+    for why, ids in sorted(reasons.items(), key=lambda kv: -len(kv[1])):
+        lines.append(
+            f"    {len(ids):>3} x {why}" + (f": {', '.join(ids)}" if len(ids) <= 6 else "")
+        )
     lines.append(
         "  cell = documents found / documents expected; (k n/a) = k meetings declared empty by rule"
     )

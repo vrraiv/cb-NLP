@@ -347,3 +347,13 @@ def test_running_header_variants_are_stripped_even_when_fused_with_body():
     assert (
         turns[0].text == "Opening remarks that continue provide jobs for entrants. and more text."
     )
+
+
+def test_notation_vote_exception_and_announcement_rules():
+    today = date(2026, 12, 4)
+    m = _m(2020, 3, 23)
+    assert "notation" in fed.expected_empty(m, "fomc_minutes", today)
+    assert "notation" in fed.expected_empty(m, "transcript", today)
+    assert fed.expected_empty(m, "fomc_statement", today) is None
+    assert date(2020, 3, 23) in fed.INCLUDED_NOTATION
+    assert date(2019, 10, 4) in fed.EXCLUDED_UNSCHEDULED

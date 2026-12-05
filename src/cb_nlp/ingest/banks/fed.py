@@ -24,7 +24,6 @@ from __future__ import annotations
 import difflib
 import logging
 import re
-from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, timedelta
 from urllib.parse import urljoin
@@ -42,6 +41,8 @@ from cb_nlp.ingest.banks.base import (
     normalize_text,
     parse_date,
 )
+from cb_nlp.ingest.banks.htmlutil import blocks as _blocks
+from cb_nlp.ingest.banks.htmlutil import clean as _clean
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +56,14 @@ DOC_SUBTYPES = (
     ("pressconf", "transcript"),
 )
 
+# Non-regular calendar rows (the calendar's own labels), and how they are treated:
+#   * "(unscheduled)" meetings are in the spine (2020-03-02, 2020-03-15), except 2019-10-04.
+#   * "(notation vote)" rows are NOT meetings, with one exception: 2020-03-23, the statement
+#     announcing open-ended asset purchases, is included as an unscheduled meeting
+#     (INCLUDED_NOTATION). Excluded: 2019-10-04 call, 2020-03-17/18 (cancelled),
+#     2020-03-19, 2020-03-31, 2020-08-27, 2025-08-22 (longer-run-goals statement).
+INCLUDED_NOTATION = {date(2020, 3, 23)}
+
 # Unscheduled calendar rows that are not policy-decision meetings.
 EXCLUDED_UNSCHEDULED = {
     date(2019, 10, 4): "statement dated 2019-10-11 is a balance-sheet implementation note "
@@ -63,8 +72,10 @@ EXCLUDED_UNSCHEDULED = {
 PRESSCONF_QUARTERLY_UNTIL = date(2019, 1, 1)  # before this, only Mar/Jun/Sep/Dec meetings
 MINUTES_LAG_DAYS = 22  # minutes come out three weeks after the decision (+1 day slack)
 MINUTES_BUNDLED = {
-    date(2020, 3, 2): "no separate minutes; the 2020-03-15 minutes record the March 3 vote"
+    date(2020, 3, 2): "no separate minutes; covered by the 2020-03-15 minutes",
+    date(2020, 3, 23): "notation-vote statement; no minutes of its own",
 }
+NO_PRESSCONF = {date(2020, 3, 23): "notation-vote statement; no press conference"}
 BOILERPLATE_PREFIXES = ("For media inquiries", "Implementation Note issued", "Share", "Last Update")
 
 
@@ -98,10 +109,6 @@ _LABEL_RE = re.compile(
 _RELEASED_RE = re.compile(r"Released\s+([A-Za-z]+\s+\d{1,2},\s+\d{4})")
 _STATEMENT_URL_RE = re.compile(r"monetary(\d{8})a\.htm$")
 _PRESSCONF_URL_RE = re.compile(r"fomcpress?conf(\d{8})\.htm$")
-
-
-def _clean(s: str) -> str:
-    return re.sub(r"\s+", " ", s.replace("\xa0", " ")).strip()
 
 
 def parse_meeting_label(label: str, year: int) -> tuple[date, date, str]:
@@ -257,6 +264,8 @@ def discover(store: Store, start: date, end: date) -> Discovery:
     meetings: list[Meeting] = []
     refs: list[DocRef] = []
     for row in sorted(rows, key=lambda r: r.end):
+        if row.kind == "notation" and row.start in INCLUDED_NOTATION and row.statement_url:
+            row.kind = "unscheduled"
         if row.kind in ("notation", "cancelled"):
             if start <= row.end <= end:
                 notes.append(f"skipped {row.end} ({row.kind}): {row.label!r}")
@@ -266,11 +275,13 @@ def discover(store: Store, start: date, end: date) -> Discovery:
         if row.kind == "unscheduled" and row.start in EXCLUDED_UNSCHEDULED:
             notes.append(f"skipped {row.start} (unscheduled): {EXCLUDED_UNSCHEDULED[row.start]}")
             continue
-        mtg = Meeting(CODE, row.start, row.end, row.kind == "unscheduled", row.source)
+        m = _STATEMENT_URL_RE.search(row.statement_url) if row.statement_url else None
+        # Announcement = the statement's own date (its URL date); calendar date if no statement.
+        ann = parse_date(m[1], "%Y%m%d") if m else row.end
+        mtg = Meeting(CODE, row.start, row.end, row.kind == "unscheduled", row.source, ann)
         meetings.append(mtg)
         d = mtg.decision_date
         if row.statement_url:
-            m = _STATEMENT_URL_RE.search(row.statement_url)
             if m and m[1] != f"{d:%Y%m%d}":
                 notes.append(
                     f"{d}: statement URL date {m[1]} differs from calendar date ({row.label!r})"
@@ -321,6 +332,8 @@ def discover(store: Store, start: date, end: date) -> Discovery:
 def expected_empty(meeting: Meeting, doc_subtype: str, today: date) -> str | None:
     d = meeting.decision_date
     if doc_subtype == "transcript":
+        if meeting.start_date in NO_PRESSCONF:
+            return NO_PRESSCONF[meeting.start_date]
         if d < PRESSCONF_QUARTERLY_UNTIL and d.month not in (3, 6, 9, 12):
             return "no press conference (quarterly until 2018)"
     elif doc_subtype == "fomc_minutes":
@@ -338,44 +351,6 @@ def expected_empty(meeting: Meeting, doc_subtype: str, today: date) -> str | Non
 
 def _soup(raw: bytes) -> BeautifulSoup:
     return BeautifulSoup(raw.decode("utf-8-sig", errors="replace"), "html.parser")
-
-
-def _p_blocks(p: Tag) -> Iterator[str]:
-    """Text of a <p>: one block, except a leading bold run-in heading becomes its own block."""
-    br = p.find("br")
-    before = list(br.previous_siblings) if br is not None else []
-    run_in = any(isinstance(x, Tag) for x in before) and all(
-        (isinstance(x, Tag) and x.name in ("strong", "b")) or (isinstance(x, str) and not x.strip())
-        for x in before
-    )
-    for b in p.find_all("br"):
-        b.replace_with("\n")
-    lines = [_clean(normalize_text(x)) for x in p.get_text().split("\n")]
-    lines = [x for x in lines if x and not re.fullmatch(r"_{4,}", x)]
-    if not lines:
-        return
-    if run_in and len(lines) > 1:
-        yield lines[0]
-        lines = lines[1:]
-    yield "\n".join(lines)
-
-
-def _blocks(el: Tag) -> Iterator[str]:
-    for child in el.children:
-        if not isinstance(child, Tag):
-            continue
-        if child.name in ("p", "h1", "h2", "h3", "h4", "h5", "h6"):
-            yield from _p_blocks(child)
-        elif child.name == "table":
-            for tr in child.find_all("tr"):
-                cells = [_clean(normalize_text(c.get_text())) for c in tr.find_all(["td", "th"])]
-                line = ", ".join(c for c in cells if c)
-                if line:
-                    yield line
-        elif child.name == "li":
-            yield _clean(normalize_text(child.get_text()))
-        elif child.name in ("blockquote", "div", "center", "ul", "ol"):
-            yield from _blocks(child)
 
 
 def parse_statement(raw: bytes, ref: DocRef | None = None) -> ParsedDoc:

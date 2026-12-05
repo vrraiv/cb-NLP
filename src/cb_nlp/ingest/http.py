@@ -70,6 +70,7 @@ class HttpClient:
         self.session = session or requests.Session()
         self.session.headers["User-Agent"] = USER_AGENT
         self._last: dict[str, float] = {}
+        self._delay: dict[str, float] = {}  # robots.txt Crawl-delay per host
         self._lock = threading.Lock()
         self._robots: dict[str, urllib.robotparser.RobotFileParser | None] = {}
         self._blocked_streak: dict[str, int] = {}
@@ -77,7 +78,8 @@ class HttpClient:
     # -- politeness -------------------------------------------------------------------------
     def _throttle(self, host: str) -> None:
         with self._lock:
-            wait = self._last.get(host, 0.0) + self.min_interval - time.monotonic()
+            gap = max(self.min_interval, self._delay.get(host, 0.0))
+            wait = self._last.get(host, 0.0) + gap - time.monotonic()
             if wait > 0:
                 time.sleep(wait)
             self._last[host] = time.monotonic()
@@ -105,6 +107,9 @@ class HttpClient:
                 ):
                     rp = urllib.robotparser.RobotFileParser()
                     rp.parse(body.splitlines())
+                    delay = rp.crawl_delay(USER_AGENT) or rp.crawl_delay("*")
+                    if delay:
+                        self._delay[parts.netloc] = float(delay)
                 else:
                     log.info(
                         "%s: no usable robots.txt (HTTP %s); no restrictions", host, r.status_code
