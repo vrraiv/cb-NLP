@@ -39,6 +39,17 @@ dev = [
     "ruff>=0.6",
 ]
 
+# GPU build of PyTorch (CUDA 13.2) on Windows and Linux; macOS falls back to PyPI.
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cu132", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

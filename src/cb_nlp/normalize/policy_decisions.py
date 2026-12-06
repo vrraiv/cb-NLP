@@ -21,7 +21,12 @@ before 29 Jan 2016) have null rate, change and action.
 ``action`` is cut / hold / hike on the bank's main rate (``rate_name``). For the ECB that is the
 deposit facility rate; the main refinancing rate is carried in ``mro_*``. For the Fed it is the
 midpoint of the target range (BIS), with the bounds from FRED in ``target_*_after``.
-``other_instrument_change`` is null everywhere: no reliable source was used for it.
+
+Other instruments. ``asset_purchase_change``, ``ycc_change`` and ``fx_measure_change`` are
+"ease", "tighten" or null, from the curated table in ``cb_nlp.normalize.other_instruments``
+(each entry quotes the meeting's decision statement, checked against ``segments.parquet``);
+``other_instrument_change`` is True when any of them is set, and ``other_instrument_note``
+carries what the three values cannot. A bad entry stops the build like a failed reconciliation.
 """
 
 from __future__ import annotations
@@ -38,6 +43,7 @@ import pandas as pd
 
 from cb_nlp.ingest.macro import policy_rates as src
 from cb_nlp.ingest.macro.store import MACRO_RAW
+from cb_nlp.normalize import other_instruments
 from cb_nlp.paths import PROCESSED
 
 log = logging.getLogger(__name__)
@@ -569,6 +575,7 @@ COLUMNS = [
     "target_lower_after",
     "target_upper_after",
     "other_instrument_change",
+    *other_instruments.COLUMNS,
 ]
 
 
@@ -589,9 +596,16 @@ def _note_basis(rows: list[dict], obs: list[Obs], filled: frozenset[str]) -> Non
 
 
 def build(
-    meetings: pd.DataFrame, documents: pd.DataFrame, root: Path = MACRO_RAW
+    meetings: pd.DataFrame,
+    documents: pd.DataFrame,
+    root: Path = MACRO_RAW,
+    segments: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, list[Change]], list[str]]:
-    """(policy_rates, policy_decisions, unmatched changes by series, problems)."""
+    """(policy_rates, policy_decisions, unmatched changes by series, problems).
+
+    ``segments`` (``segments.parquet``) supplies the statement text that the other-instrument
+    events are checked against; without it those columns are left null (not assessed).
+    """
     main, extra = load_series(root)
     unmatched: dict[str, list[Change]] = {}
     problems: list[str] = []
@@ -630,6 +644,11 @@ def build(
             unmatched[regimes[-1].rate_name] = res.unmatched
     dec = pd.DataFrame(rows).reindex(columns=COLUMNS)
     dec["other_instrument_change"] = pd.array([pd.NA] * len(dec), dtype="boolean")
+    for col in other_instruments.COLUMNS:
+        dec[col] = pd.array([None] * len(dec), dtype="str")
+    if segments is not None:
+        dec, bad = other_instruments.apply(dec, other_instruments.statement_sentences(segments))
+        problems += bad
     order = {mid: i for i, mid in enumerate(meetings.meeting_id)}
     dec = dec.sort_values("meeting_id", key=lambda s: s.map(order), ignore_index=True)
     if list(dec.meeting_id) != list(meetings.meeting_id):
@@ -644,20 +663,29 @@ def main(argv: list[str] | None = None) -> int:
         PROCESSED / "documents.parquet",
         columns=["meeting_id", "bank", "doc_type", "doc_subtype", "text"],
     )
-    rates, dec, unmatched, problems = build(meetings, documents)
+    segments = pd.read_parquet(
+        PROCESSED / "segments.parquet",
+        columns=["meeting_id", "doc_id", "doc_role", "canonical", "para_idx", "sent_idx", "text"],
+    )
+    rates, dec, unmatched, problems = build(meetings, documents, segments=segments)
     for name, changes in unmatched.items():
         for c in changes:
             print(f"UNMATCHED {name}: {c.effective} {c.old} -> {c.new} ({c.bp:+}bp)")
     for p in problems:
         print("PROBLEM", p)
     if problems:
-        print("reconciliation failed; tables not written")
+        print("reconciliation or other-instrument check failed; tables not written")
         return 1
     rates.to_parquet(RATES_OUT, index=False)
     dec.to_parquet(DECISIONS_OUT, index=False)
     print(dec.groupby("bank").action.value_counts(dropna=False).unstack(fill_value=0))
     chk = cross_check(dec, documents)
     print(chk.groupby("bank")[["level", "direction"]].agg(lambda s: s.value_counts().to_dict()))
+    sentences = other_instruments.statement_sentences(segments)
+    print(other_instruments.coverage(dec))
+    print(other_instruments.review_counts(other_instruments.candidates(sentences, meetings)))
+    no_text = sorted(set(dec.meeting_id) - set(sentences))
+    print(f"{len(no_text)} meetings without statement text (other instruments not assessed)")
     print(f"wrote {RATES_OUT.name} ({len(rates)} rows), {DECISIONS_OUT.name} ({len(dec)} rows)")
     return 0
 

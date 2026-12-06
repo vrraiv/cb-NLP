@@ -21,15 +21,15 @@ Open decisions about the gaps are in [`TODO.md`](../TODO.md). The plan and schem
 | Bank of Korea (`bok`) | **Partial: robots.txt** | 105 | 211 | Full minutes (all years) and full decisions before 2020-07 are disallowed |
 | Reserve Bank of India (`rbi`) | Complete | 75 | 328 | none of substance |
 | Bank of Canada (`boc`) | Partial: local import | 97 | 97 | Rate statements only; no deliberations (2023+) or opening statements yet |
-| Bank of England (`boe`) | Complete | 104 | 209 | Two documents without a subtype (2020-03-11 release, June 2020 briefing) |
+| Bank of England (`boe`) | Complete | 104 | 211 | none |
 | Reserve Bank of New Zealand (`rbnz`) | **Blocked** | – | – | Firewall 403 to our client; feasibility check only |
 | BIS central bankers' speeches | Complete | – | 20,878 speeches | No `bank` column yet |
 | WCB (World Central Banks) | Complete | – | 380,200 sentences | Corpus as published; ends 2024 |
 
 **Totals:**
 - 11 banks with 1,034 meetings;
-- 2,556 documents, about 61 million characters;
-- 17,460 press-conference speaker turns (RBI 5,764, Fed 5,307, BoE 2,571, ECB 2,496, RBA 1,289,
+- 2,558 documents, about 61 million characters;
+- 17,520 press-conference speaker turns (RBI 5,764, Fed 5,307, BoE 2,631, ECB 2,496, RBA 1,289,
   SNB 33).
 
 Macroeconomic data (inflation so far) is described in [Macro data](#macro-data) below.
@@ -286,6 +286,8 @@ Source: rbi.org.in.
 | Minutes | `minutes` | 7 | 2015-01 | 2015-07 | 30,098 | PDF |
 | Press conference | `opening_remarks` | 49 | 2015-02 | 2026-11 | 9,636 | PDF |
 | Press conference | `pressconf_transcript` | 49 | 2015-02 | 2026-11 | 43,490 | PDF |
+| Statement | `joint_decision_release` | 1 | 2020-03 | 2020-03 | 8,284 | HTML |
+| Press conference | `press_briefing_transcript` | 1 | 2020-06 | 2020-06 | 45,398 | PDF |
 
 - **Meeting list:** 104 meetings from the site's sitemap; dates are read from each page, never the
   URL. Matches the Bank's own voting history (`mpcvoting.xlsx`, kept in the raw store) meeting for
@@ -296,12 +298,19 @@ Source: rbi.org.in.
   The May 2015 decision was published on 11 May, after the general election.
 - **Expected-empty cells:** the split pre-August-2015 subtypes; press conferences only at
   Inflation Report / Monetary Policy Report meetings (Feb/May/Aug/Nov to 2025, Feb/Apr/Jul/Nov in
-  2026) and on 2020-03-11.
-- **Turns:** 2,571 (871 journalist, 1,487 official, 190 moderator, 23 unknown). Officials'
+  2026) and on 2020-03-11. `joint_decision_release` is expected only for 2020-03-10 and
+  `press_briefing_transcript` only for 2020-06-17.
+- **Joint decision release:** the decision of the special meeting ending 2020-03-10 was
+  announced on 2020-03-11 in a news release of the Bank's three policy committees (MPC, FPC,
+  PRC). It is kept whole, so it also contains the countercyclical capital buffer and
+  supervisory sections, which are not monetary policy.
+- **Press briefing:** after the June 2020 meeting (not a report meeting) the Bank held a press
+  briefing on 2020-06-18 and published the transcript. There are no opening remarks and no
+  report. It is the only press-conference text for that meeting.
+- **Turns:** 2,631 (894 journalist, 1,524 official, 190 moderator, 23 unknown). Officials'
   answers are often unlabelled in the source, so they are `official` with no name. Questions are
   unlabelled in the 2017-11, 2018-05 and 2018-08 transcripts.
-- **Not ingested:** the 2020-03-11 decision release (`/news/`), the June 2020 "press briefing"
-  transcript, and the Inflation/Monetary Policy Reports themselves.
+- **Not ingested:** the Inflation/Monetary Policy Reports themselves.
 - **Terms:** the Bank keeps copyright; non-commercial academic reuse is typically permitted.
 
 ### Reserve Bank of New Zealand (`rbnz`): blocked
@@ -387,7 +396,7 @@ uv run python -m cb_nlp.ingest.macro.policy_rates     # fetch daily policy rates
 uv run python -m cb_nlp.normalize.policy_decisions    # -> policy_rates.parquet, policy_decisions.parquet
 ```
 
-### `doc_roles` (2,556 rows, one per document)
+### `doc_roles` (2,558 rows, one per document)
 
 Maps each `doc_subtype` to a role that is comparable across banks (`src/cb_nlp/normalize/roles.py`).
 
@@ -408,10 +417,15 @@ Maps each `doc_subtype` to a role that is comparable across banks (`src/cb_nlp/n
 - **Bank of Japan**: minutes are canonical; the Summary of Opinions is rank 2. The Summary is
   published about a week after the meeting and the minutes after the next one, so which to
   use for prediction is an open decision.
+- **Bank of England** `joint_decision_release` (one document, 2020-03-11) is `decision_text`
+  rank 1: it is the canonical decision text of the special meeting of 2020-03-10, whose
+  minutes have no summary part. `press_briefing_transcript` (one document, June 2020) is
+  `pressconf_text` rank 1. The minutes of the special meetings of March 2020 have no summary
+  part (2020-03-10) or start after it (2020-03-25), and are split accordingly.
 - 981 of 1,034 meetings have a canonical decision text. The other 53 are Bank of Korea
   meetings before 2020-07 where only the one-line decision exists.
 
-### `segments` (433,300 rows, one per sentence)
+### `segments` (433,696 rows, one per sentence)
 
 | Column | Meaning |
 |---|---|
@@ -427,11 +441,11 @@ Maps each `doc_subtype` to a role that is comparable across banks (`src/cb_nlp/n
 
 | | Sentences |
 |---|---:|
-| All | 433,300 |
-| Labelable | 343,104 |
-| Labelable, statements and minutes | 262,642 (decision 39,758; deliberation 222,884) |
-| of which canonical documents | 213,862 |
-| of which Spanish | 45,318 (9,108 in canonical documents) |
+| All | 433,696 |
+| Labelable | 342,602 |
+| Labelable, statements and minutes | 261,918 (decision 39,340; deliberation 222,578) |
+| of which canonical documents | 213,538 |
+| of which Spanish | 44,733 (8,923 in canonical documents) |
 | Among the WCB hand labels (exclude from evaluation) | 6,950 |
 
 - **Share of prose.** In statements and minutes, 96% of characters are in `text` segments. By
@@ -441,7 +455,27 @@ Maps each `doc_subtype` to a role that is comparable across banks (`src/cb_nlp/n
   SNB 94%, Banxico 91%, BoJ 89%, RBI 81%. Bank of Korea is 4% because WCB used the full
   minutes, which we do not have.
 
+Trailers and name lines:
+
+- **Bank of Canada trailer.** Statements end with a block headed "Information note" (next
+  announcement date, next MPR, operational notices). Every segment from that line to the end
+  of the document, or to the next heading, is `admin`. This removes 47 labelable sentences.
+  One statement (2025-01-29) has footnotes and two market notices appended after the note;
+  those 33 sentences are still classified one by one and remain labelable.
+- **Bank of England "Notes to Editors".** In the seven 2015 decision notices everything after
+  that line is `admin` (30 sentences).
+- **Person and post.** A line that is one name and a post ("Dr. X Y, Subgobernador.") is
+  `attendance`: 1,010 lines in Banco de México minutes, Spanish and English.
+
 Known limits of this version:
+
+- Banco de México minutes: chart and table titles are removed at ingest, but at least 1,334
+  captions leave a remnant (a unit line or the tail of a wrapped title); 355 remnants are
+  labelable. Six English statements of 2021 to 2023 have a rotated forecast table that
+  extracts as letter-spaced fragments.
+- RBI endnotes after the "Press Release:" line, Bank of Japan name lists after "Reference",
+  and single closing sentences (ECB "The President of the ECB will comment...") still count
+  as prose.
 
 - `seg_type` is rule-based. Footnotes that read like sentences (Bank of Japan "1 English
   translation prepared by ...") still count as `text`.
@@ -453,9 +487,44 @@ Known limits of this version:
   0.02% of English ones.
 - Per-bank sections (staff review, members' discussion, decision paragraph) are not tagged
   yet; `heading` carries the raw heading for that step.
-- 5,815 press-conference sentences have `speaker_role = unknown` (speaker lines and 32 turns
+- 5,816 press-conference sentences have `speaker_role = unknown` (speaker lines and 32 turns
   that could not be located) and are not labelable.
 - 71 segments exceed 1,200 characters (mostly Bank of Japan name lists) and are not labelable.
+
+### `segments_translated` (one row per translated segment and model)
+
+English machine translations of Spanish segments (`src/cb_nlp/normalize/translate.py`), made
+locally with `facebook/nllb-200-distilled-600M` (licence CC-BY-NC-4.0, non-commercial) at a
+pinned revision. `segments` and `documents` are never changed: the Spanish stays in
+`segments.text`.
+
+```bash
+uv sync --extra transformers                             # PyTorch (GPU build) and transformers
+uv run --extra transformers python -m cb_nlp.normalize.translate --dry-run          # counts only
+uv run --extra transformers python -m cb_nlp.normalize.translate --all-documents    # all Spanish prose
+```
+
+| Column | Meaning |
+|---|---|
+| `segment_id`, `doc_id`, `doc_sha256`, `char_start`, `char_end` | As in `segments` |
+| `source_language` | `es` |
+| `text_source` | The Spanish sentence that was translated |
+| `text_en` | The translation |
+| `model_name`, `model_revision` | Hugging Face model and the commit hash that was loaded |
+| `translator_version` | Version of the splitting and generation settings |
+| `n_pieces` | More than 1 if the sentence was over 256 tokens and was translated in clauses |
+| `output_truncated` | True if the output reached the length cap (should be 0) |
+
+- Translation is per sentence, so offsets and `segment_id` carry over. Long sentences are cut
+  at `;`, `:`, `,` and never truncated.
+- The run is resumable: a segment is skipped when a row exists for the same model, revision
+  and version and its source text is unchanged.
+- The model is read from the local cache only; `--allow-download` is needed to fetch it.
+- Later stages read English through `translate.english_text(segments)`: the original for
+  English segments, the translation with `translated = True` for translated ones, and a
+  missing value (never the Spanish) where there is no translation.
+- The documents from 2018-05 exist in both languages, so the translation of their Spanish
+  side can be compared with Banco de México's own English.
 
 ### `policy_decisions` (1,034 rows, one per meeting) and `policy_rates` (54,162 daily rows)
 
@@ -504,5 +573,47 @@ add up to the move in the series.
   2020 emergency cuts.
 - **Check against statement text.** The rate level in the table appears in the meeting's
   statement for 1,017 of 1,020 meetings; the other three statements state no level.
-- `other_instrument_change` (asset purchases, yield-curve control, FX) is empty for every row:
-  no source was used for it.
+
+**Other instruments.** `asset_purchase_change`, `ycc_change` and `fx_measure_change` are
+`ease`, `tighten` or null (no change announced at that meeting; a programme that continues
+unchanged is null). `other_instrument_change` is True when any of the three is set (84
+meetings), False otherwise. `other_instrument_note` (50 meetings) says what the three values
+cannot. The values come from a curated table of 88 events in
+`src/cb_nlp/normalize/other_instruments.py`; each entry quotes the meeting's decision
+statement, and the builder reads `segments.parquet` (canonical `decision_text`) and refuses
+to write the table if a quote is not found. A keyword rule pass proposed about 400
+meeting-field candidates; 88 were accepted and the rest rejected by hand.
+
+| Bank | Asset purchases | Yield-curve control | FX measures | Any |
+|---|---:|---:|---:|---:|
+| Banxico | 0 | 0 | 0 | 0 |
+| BoC | 9 | 0 | 0 | 9 |
+| BoE | 10 | 0 | 0 | 10 |
+| BoJ | 14 | 8 | 0 | 20 |
+| BoK | 0 | 0 | 0 | 0 |
+| ECB | 21 | 0 | 0 | 21 |
+| Fed | 12 | 0 | 0 | 12 |
+| Norges Bank | 0 | 0 | 0 | 0 |
+| RBA | 7 | 3 | 0 | 8 |
+| RBI | 0 | 0 | 0 | 0 |
+| SNB | 0 | 0 | 4 | 4 |
+
+- **Direction, not stance.** Tapering is `tighten` although purchases continue; slowing or
+  ending run-off is `ease`. Asset purchases cover outright purchases and sales, reinvestment
+  and run-off; lending facilities, repo operations and swap lines are not covered.
+- **Mixed moves.** When one meeting moves a field both ways (a lower pace with a longer
+  horizon), the value follows the pace and the note starts with `mixed:` (8 meetings, e.g.
+  ECB December 2016, coded `tighten`).
+- **Conditional steps.** A step is recorded when first announced with a date or amount (note
+  `conditional:`) and again when adopted (note `confirms:`), so the ECB's 2018 taper has three
+  `tighten` rows.
+- **Yield-curve control.** Widening the band is `tighten` although the band is symmetric.
+- **FX.** A willingness to intervene is recorded only when the text says it was introduced or
+  changed.
+- **False does not always mean "no change".** The canonical decision text does not carry the
+  measure in these cases: the nine ECB releases from January 2015 to January 2016 state rates
+  only (so the APP launch of 22 January 2015 and its extension of 3 December 2015 are
+  missing); the RBI's G-SAP was announced in the Governor's statement, not the MPC resolution;
+  and the Bank of Korea meetings before July 2020 have no statement text and were not
+  assessed. Announcements made outside a meeting (the Fed's bill purchases of October 2019)
+  are not in the table.

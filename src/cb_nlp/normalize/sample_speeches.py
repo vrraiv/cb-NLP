@@ -1,9 +1,12 @@
 """Add BIS speeches to the hand-labelling sample.
 
-    uv run python -m cb_nlp.normalize.sample_speeches
+    uv run python -m cb_nlp.normalize.sample_speeches            # any speech
+    uv run python -m cb_nlp.normalize.sample_speeches --outlook  # outlook and policy speeches
 
 Writes ``data/labels/hand_sample_v<codebook version>_speeches.csv`` with the same columns as
-the main sample (``cb_nlp.normalize.sample``), numbered after it. The main sample is not
+the main sample (``cb_nlp.normalize.sample``), numbered after it. With ``--outlook`` it writes
+``..._speeches_outlook.csv`` instead: speeches whose title is about the economic outlook,
+inflation or monetary policy, leaving out speeches already used by the first file. The main sample is not
 redrawn. Speeches are not in ``segments.parquet``: only the drawn speeches are segmented here.
 
 A speech belongs to a bank when the speaker's own title names it; the event host and other
@@ -54,6 +57,22 @@ BANKS = {
 _OCCASION = re.compile(r", (?:at|to|before|in|on|for|during|via|with|prepared|delivered|as)\b")
 _EXCLUDE = re.compile(r"^Interview|press conference", re.IGNORECASE)
 _STARS = re.compile(r"^\*(?:\s+\*){2}\s*$", re.MULTILINE)
+# Titles of speeches about the economy or monetary policy, as opposed to regulation, payments,
+# financial stability, history or ceremony.
+_OUTLOOK = re.compile(
+    r"outlook|monetary policy|inflation|price stability|interest rates?|policy rate"
+    r"|econom(?:y|ic) (?:and|developments|situation|activity|prospects|conditions|update)"
+    r"|(?:the|'s) economy|recent (?:economic )?developments|rate decision",
+    re.IGNORECASE,
+)
+# A reference list entry: "Smith, J. (2015), ..." or a journal citation.
+_REFERENCE = re.compile(
+    r"\((?:19|20)\d{2}[a-z]?\)[,.:]|\bJournal of\b|Working Paper|\bpp\.\s?\d|\b\d+\s?:\s?\d+-\d+"
+)
+_REFERENCES_HEADING = re.compile(
+    r"^[#* ]*(?:References|Bibliography|Literature|Sources|Endnotes|Footnotes)[* ]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
 _TAIL = "The views expressed in this speech are those of the speaker"
 _LIST_OR_NOTE = re.compile(r"^(?:[-*•]|\[?\d{1,3}\]?[.)]?\s)")
 _NOT_PROSE = re.compile(
@@ -84,6 +103,9 @@ def speech_body(text: str, description: str | None = "") -> tuple[int, int]:
     tail = text.find(_TAIL, start)
     if tail >= 0:
         end = tail
+    refs = _REFERENCES_HEADING.search(text, start, end)
+    if refs and refs.start() > start + (end - start) // 2:  # a list at the back, not a section
+        end = refs.start()
     return start, end
 
 
@@ -106,6 +128,8 @@ def speech_sentences(text: str, description: str = "") -> pd.DataFrame:
                 not note
                 and seg_type(seg, whole_paragraph=len(spans) == 1) == "text"
                 and not _NOT_PROSE.search(seg)
+                and not _REFERENCE.search(seg)
+                and seg.rstrip("\"'”’»)]")[-1:] in ".!?"
                 and seg[:1].isupper()
                 and sample.MIN_CHARS <= len(seg) <= sample.MAX_CHARS
             )
@@ -120,13 +144,22 @@ def speech_sentences(text: str, description: str = "") -> pd.DataFrame:
 
 
 def draw(
-    speeches: pd.DataFrame, first_item: int = 1, per_bank: int = PER_BANK, seed: int = SEED
+    speeches: pd.DataFrame,
+    first_item: int = 1,
+    per_bank: int = PER_BANK,
+    seed: int = SEED,
+    outlook: bool = False,
+    exclude: frozenset[str] = frozenset(),
 ) -> pd.DataFrame:
+    """``per_bank`` sentences per bank; ``outlook`` keeps only outlook and policy speeches."""
     rng = np.random.default_rng(seed)
     sp = speeches[(speeches["date"] >= START) & ~speeches["duplicate_text"]].copy()
     sp = sp[~sp["date_suspect"] & sp["speech_id"].notna()]  # no id: cannot be referenced
     sp["bank"] = sp["description"].map(speech_bank)
     sp = sp.dropna(subset=["bank"]).sort_values(["bank", "date", "speech_id"])
+    sp = sp[~sp["speech_id"].isin(exclude)]
+    if outlook:
+        sp = sp[sp["title"].fillna("").str.contains(_OUTLOOK)]
     rows = []
     for bank, cell in sp.groupby("bank", sort=True):
         # One speech from each of ``per_bank`` equal stretches of the bank's speeches, in time.
@@ -151,7 +184,7 @@ def draw(
                     "context_before": pick["context_before"],
                     "text": pick["text"],
                     "context_after": pick["context_after"],
-                    "note": "BIS speech",
+                    "note": "BIS speech, outlook or policy" if outlook else "BIS speech",
                     "segment_id": f"bis_{doc['speech_id']}_p{pick['para_idx']:04d}"
                     f"_s{pick['sent_idx']:03d}",
                     "doc_sha256": hashlib.sha256(doc["text"].encode("utf-8")).hexdigest(),
@@ -175,16 +208,28 @@ def draw(
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--per-bank", type=int, default=PER_BANK, help="speeches per bank")
+    ap.add_argument("--outlook", action="store_true", help="outlook and policy speeches only")
     args = ap.parse_args(argv)
     labels = DATA / "labels"
-    main_path = labels / f"hand_sample_v{sample.CODEBOOK_VERSION}.csv"
-    path = labels / f"hand_sample_v{sample.CODEBOOK_VERSION}_speeches.csv"
+    stem = f"hand_sample_v{sample.CODEBOOK_VERSION}"
+    earlier = [labels / f"{stem}.csv"] + ([labels / f"{stem}_speeches.csv"] if args.outlook else [])
+    path = labels / (f"{stem}_speeches_outlook.csv" if args.outlook else f"{stem}_speeches.csv")
     if path.exists():
         raise SystemExit(f"{path} exists; it may hold labels. Move it before redrawing.")
-    first = 1
-    if main_path.exists():
-        first = int(pd.read_csv(main_path, usecols=["item"])["item"].max()) + 1
-    out = draw(pd.read_parquet(PROCESSED / "bis_speeches.parquet"), first, args.per_bank)
+    first, used = 1, set()
+    for prev in earlier:
+        if prev.exists():
+            old = pd.read_csv(prev, usecols=["item", "segment_id"])
+            first = max(first, int(old["item"].max()) + 1)
+            used |= set(old["segment_id"].str.extract(r"^bis_(.+)_p\d+_s\d+$")[0].dropna())
+    out = draw(
+        pd.read_parquet(PROCESSED / "bis_speeches.parquet"),
+        first,
+        args.per_bank,
+        seed=SEED + int(args.outlook),
+        outlook=args.outlook,
+        exclude=frozenset(used),
+    )
     labels.mkdir(parents=True, exist_ok=True)
     out.to_csv(path, index=False, encoding="utf-8-sig")
     print(f"{len(out)} sentences from {out['bank'].nunique()} banks -> {path}")

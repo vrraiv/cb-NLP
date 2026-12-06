@@ -239,6 +239,12 @@ sentences in shuffled order, with context and empty label columns, and no model 
 - Sentences are drawn at random from the whole speech, so many are not about the economy
   (`subject = none`). That is what a model would be given.
 
+`uv run python -m cb_nlp.normalize.sample_speeches --outlook` adds
+`data/labels/hand_sample_v0.2_speeches_outlook.csv`: 22 more, numbered 122 to 143, from
+speeches whose title is about the economic outlook, inflation or monetary policy, and that the
+first speech file did not use. These give enough speech sentences that assess an economy to
+test the definitions on them.
+
 Two or three sentences per stratum show whether the definitions work on each kind of text.
 They do not measure accuracy per source: for that, `SE = sqrt(p(1-p)/n)` gives about ±0.45 (95% interval) at
 `n = 3` and `p = 0.8`.

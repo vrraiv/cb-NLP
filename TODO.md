@@ -9,44 +9,53 @@ your input or your work, **[later]** not needed for version 1.
 ## Where things stand (2026-12-06)
 
 - **Waiting on you:** hand labels on the sample (track B, step 2); the choice between a local
-  zero-shot model and Claude-labelled data (track B, step 3); approval to download a
-  translation model (track A, step 3).
-- **In progress:** the items marked [next] at the top of tracks A and C.
+  zero-shot model and Claude-labelled data (track B, step 3); confirmation on the Banco de México chart titles (track A step 5).
+- **In progress:** the translation glossary fix (track A step 3); other-instrument quotes from
+  any text of the meeting (track C step 1).
 - **Blocked:** the API labelling run and everything after it in track B.
 
 ## Track A: corpus and sentence table
 
-1. [ ] **[next] Bank of England: two missing documents.** Ingest the 2020-03-11 decision
-   release and the June 2020 "MPC decision press briefing" transcript, with a targeted fetch
-   (not the full corpus build), and give them a subtype and a role.
-2. [ ] **[next] Bank of Canada information note.** Tag everything after the "Information note"
-   line as administrative. Today 80 of the 347 sentences after it still count as prose.
-3. [ ] **[blocked: model download] Banco de México translation.** Machine-translate the
-   Spanish-only statements and minutes (before 2018-05) to English with a local model. Keep the
-   Spanish; store the translation in its own table, flagged `translated`.
-4. [ ] **[next] Banco de México chart and table titles.** Decision: keep the forecast tables
-   and the titles of charts and tables. Check whether the titles survive in the minutes text.
-5. [ ] **[blocked: steps 1, 2] Rebuild the sentence table.** One rebuild after steps 1 and 2.
-   The hand sample stays valid (labels are stored against offsets), but a fresh draw would no
-   longer reproduce the same 99 sentences.
-6. [ ] **Section tags.** Staff review vs members' discussion vs decision paragraph in minutes
+1. [x] **Bank of England: two missing documents.** The 2020-03-11 joint decision release and
+   the June 2020 press briefing transcript are ingested.
+2. [x] **Bank of Canada information note**, Bank of England "Notes to Editors", and name lines
+   in Banco de México minutes are no longer counted as prose. Sentence table rebuilt.
+3. [ ] **[next] Banco de México translation.** All 45,919 Spanish sentences are translated
+   (NLLB-200, 600M). Numbers are preserved in 99%, but key terms are not Banco de México's:
+   "subyacente" is "underlying" (not "core"), "holgura" is "slack" in 3%, "brecha del
+   producto" is "product gap". Next: a glossary fix, then compare with Banco de México's own
+   English on the documents that exist in both languages, and check a sample with a local
+   Ollama model.
+4. [x] **Bank of England special meeting of 2020-03-10.** The joint release is the canonical
+   decision text; the special minutes are deliberation only.
+5. [ ] **[you] Banco de México chart and table titles.** They are dropped at ingest. A sample
+   of 286 titles from 12 minutes shows plain variable labels and units, no assessments, so
+   the recommendation is to leave them out. Confirm.
+6. [ ] **[next] Banco de México caption remnants and rotated tables.** 355 labelable remnants
+   of chart captions in the minutes ("Annual percentage change, s. a."); six English statements
+   with a rotated forecast table. Tag them as non-prose in the sentence table.
+7. [ ] **Other trailers.** RBI endnotes, Bank of Japan name lists after "Reference", single
+   closing sentences (ECB, SNB, BoE). Bank of Canada 2025-01-29 has two market notices glued
+   on after the note.
+8. [ ] **Section tags.** Staff review vs members' discussion vs decision paragraph in minutes
    (Fed, BoE, BoJ, RBI). Footnotes that read like sentences still count as prose.
-7. [ ] **Release dates for 9 RBA minutes.**
-8. [ ] **[later] Press-conference answers linked to questions.** Add `turn_idx`,
-   `question_turn_idx` and `is_answer` to the sentence table. Needed before press conferences
-   go into a model run; not needed for statements and minutes.
-9. [ ] **[later] BIS speeches into a sentence table.** Needs: the speaker's bank (decision: map
-   it at this point; a rule on `description` exists for the 11 banks), removal of page
-   navigation in 61 speeches of 2026 (which also have no `speech_id`), footnotes and chart
-   notes, and a filter for speeches or passages about the economy.
+9. [ ] **Release dates for 9 RBA minutes.**
+10. [ ] **[later] Press-conference answers linked to questions.** Add `turn_idx`,
+    `question_turn_idx` and `is_answer` to the sentence table. Needed before press conferences
+    go into a model run; not needed for statements and minutes.
+11. [ ] **[later] BIS speeches into a sentence table.** Needs: the speaker's bank (decision: map
+    it at this point; a rule on `description` exists for the 11 banks), removal of page
+    navigation in 61 speeches of 2026 (which also have no `speech_id`), footnotes and chart
+    notes, and a filter for speeches or passages about the economy.
 
 ## Track B: labels and classifiers
 
 1. [x] **Codebook.** Version 0.2 (`docs/labelling_codebook.md`). No open points.
-2. [ ] **[you] Hand labels.** Files in `data/labels/`:
+2. [ ] **[you] Hand labels.** Three files in `data/labels/`, 143 sentences in all:
    - `hand_sample_v0.2.csv`: 99 sentences, every source type in the corpus;
    - `hand_sample_v0.2_speeches.csv`: 22 sentences drawn at random from BIS speeches;
-   - a further 20 or so from speeches about the outlook and monetary policy (to be drawn).
+   - `hand_sample_v0.2_speeches_outlook.csv`: 22 sentences from speeches about the outlook and
+     monetary policy.
 
    6 sentences are Spanish (Banxico before 2018-05). Label them from the translation once
    track A step 3 is done; the model will see the translation.
@@ -70,8 +79,10 @@ your input or your work, **[later]** not needed for version 1.
 
 ## Track C: outcomes and macro data
 
-1. [ ] **[next] Other instruments.** Decision: separate fields for asset purchases, yield-curve
-   control and FX measures in `policy_decisions`. Today a QE announcement reads as a hold.
+1. [ ] **[in progress] Other instruments.** `asset_purchase_change`, `ycc_change` and
+   `fx_measure_change` are filled for 84 meetings, each backed by a quote from the canonical
+   decision text. Decision: a quote may come from any text of the same meeting, which adds the
+   ECB purchase programme of 2015 and the RBI's G-SAP of 2021.
 2. [ ] **Latest BoK and RBI decisions.** BIS lags; `bok_20261126` and `rbi_20261204` come from
    the statement and the RBI rates page. Refetch BIS later to replace them.
 3. [ ] **Placeholder role dates.** `watched` for US CPI and euro-area core HICP, and

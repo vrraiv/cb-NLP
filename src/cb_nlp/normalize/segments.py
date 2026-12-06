@@ -23,6 +23,12 @@ moderators' sentences are kept but are never labelable. ``labelable`` is the fil
 and classification. ``in_wcb`` marks sentences that also appear in the WCB corpus (the source of
 the stance labels) and ``in_wcb_labeled`` those among its 25,000 hand-labelled sentences, which
 must be excluded from any evaluation.
+
+Bank of Canada statements end with a block headed "Information note" (next announcement date,
+next Monetary Policy Report, operational notices). Everything in that block is ``admin``,
+whatever the sentence looks like on its own. The block runs to the end of the document or to
+the next heading: one statement (2025-01-29) carries footnotes and two market notices after it,
+and those are still classified sentence by sentence.
 """
 
 from __future__ import annotations
@@ -65,6 +71,13 @@ _PRESENT = re.compile(
     r"|Asistentes|Participants)\b",
     re.IGNORECASE,
 )
+# One person and a post, as in Banco de México minutes: "Dr. X Y, Subgobernador."
+_PERSON_AND_POST = re.compile(
+    r"^[•·\-\s]*(?:(?:Dr|Dra|Lic|Mtro|Mtra|Ing|Act)\.\s+)?"
+    r"(?:(?:de|del|la|las|los|y)\s+|[A-ZÁÉÍÓÚÑ][\wáéíóúñü.]*\s+){1,8}[A-ZÁÉÍÓÚÑ][\wáéíóúñü]*,\s+"
+    r"(?:Gobernador|Subgobernador|Secretari[oa]|Subsecretari[oa]|Presidente|Governor"
+    r"|Deputy Governor|Secretary|Undersecretary)[^,?]*$"
+)
 _FOOTNOTE = re.compile(r"^\[?\d{1,3}\]?\s+\S")
 _CITATION = re.compile(
     r"doi:|\bVol\.|\bpp\.|\(\d{4}\)|Working Paper|Journal|\bSee\b|Ibid", re.IGNORECASE
@@ -105,6 +118,8 @@ def seg_type(text: str, whole_paragraph: bool) -> str:
     ratio, n_words = _cap_ratio(text)
     if _PRESENT.match(text) and (ratio >= 0.5 or len(text) < 80):
         return "attendance"
+    if len(text) <= 160 and _PERSON_AND_POST.match(text):
+        return "attendance"
     if n_words >= 5 and ratio >= 0.72 and (text.count(",") >= 2 or text.count(";") >= 1):
         return "attendance"
     first = text.lstrip("\"'“‘«([¿¡")[:1]
@@ -123,11 +138,26 @@ def seg_type(text: str, whole_paragraph: bool) -> str:
     return "text"
 
 
+# The line that opens the trailer of a Bank of Canada statement, alone in its paragraph.
+_BOC_NOTE = re.compile(r"Information notes?:?", re.IGNORECASE)
+# The same kind of trailer in the Bank of England's 2015 decision notices.
+_BOE_NOTES = re.compile(r"Notes to Editors:?", re.IGNORECASE)
 _BOE_MINUTES = re.compile(r"Minutes of the Monetary Policy Committee meeting ending on")
+_BOE_SPECIAL = re.compile(r"Minutes of the special Monetary Policy Committee meeting")
 
 
 def _boe_split(text: str) -> int | None:
     """Offset where the minutes start in a combined BoE summary-and-minutes document."""
+    special = [m.start() for m in _BOE_SPECIAL.finditer(text)]
+    if special:
+        # Special meetings (March 2020): the title is also the page header, so it repeats.
+        # With no summary the whole document is minutes; otherwise they start at the first
+        # header after the summary.
+        summary = text.find("Monetary Policy Summary")
+        if summary < 0:
+            return 0
+        later = [h for h in special if h > summary + 200]
+        return later[0] if later else None
     hits = [m.start() for m in _BOE_MINUTES.finditer(text)]
     # The PDF cover repeats the title at offset 0; the minutes proper start at the last match.
     hits = [h for h in hits if h > 200]
@@ -153,8 +183,12 @@ def segment_document(doc: pd.Series, turns: pd.DataFrame | None = None) -> list[
     spans = _turn_spans(text, turns) if turns is not None and len(turns) else []
     is_pressconf = role.role == roles.PRESSCONF
     starts = [a for a, _, _ in spans]
+    is_boc = doc["bank"] == "boc"
+    trailer = _BOC_NOTE if is_boc else None
+    if (doc["bank"], doc["doc_subtype"]) == ("boe", "mp_decision"):
+        trailer = _BOE_NOTES
 
-    rows, heading, k = [], "", 0
+    rows, heading, k, in_note = [], "", 0, False
     for p, (a, b) in enumerate(paragraphs(text, wrapped=hard_wrapped(text))):
         sents = sentences(text, a, b)
         for s, (i, j) in enumerate(sents):
@@ -163,6 +197,14 @@ def segment_document(doc: pd.Series, turns: pd.DataFrame | None = None) -> list[
                 # Paragraph numbers ("23 Cost pressures...", "4. The MPC...") are not prose.
                 i += _PARA_NUMBER.match(text[i:j]).end()
             seg = text[i:j]
+            if trailer is not None:
+                # After the offsets are fixed, so that only ``seg_type`` differs.
+                if len(sents) == 1 and trailer.fullmatch(seg):
+                    in_note = True
+                elif kind == "heading" and is_boc:
+                    in_note = False
+                if in_note:
+                    kind = "admin"
             if kind == "heading":
                 heading = seg
             if role.role == roles.SPLIT:

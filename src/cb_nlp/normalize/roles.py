@@ -52,6 +52,11 @@ ROLES: dict[tuple[str, str], Role] = {
     ("boe", "minutes"): Role(DELIBERATION),
     ("boe", "pressconf_transcript"): Role(PRESSCONF),
     ("boe", "opening_remarks"): Role(PRESSCONF, rank=2),
+    # 11 March 2020 only. The meeting's ``mp_summary_minutes`` is the special minutes, with no
+    # summary part, so its sentences are all deliberation and this release is the decision text.
+    ("boe", "joint_decision_release"): Role(DECISION),
+    # June 2020 only: a full Q&A, and the meeting has no ``pressconf_transcript`` to compete with.
+    ("boe", "press_briefing_transcript"): Role(PRESSCONF),
     ("snb", "assessment"): Role(DECISION),
     ("snb", "summary_of_discussions"): Role(DELIBERATION),
     ("snb", "introductory_remarks"): Role(PRESSCONF),

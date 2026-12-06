@@ -2,7 +2,7 @@
 
 import pandas as pd
 
-from cb_nlp.normalize import roles
+from cb_nlp.normalize import roles, segments
 from cb_nlp.normalize.segments import build, seg_type, segment_document, wcb_key
 from cb_nlp.normalize.sentences import paragraphs, sentences
 
@@ -235,3 +235,85 @@ def test_speech_sample_uses_the_speakers_bank_and_raw_offsets():
         assert " ".join(src[r.char_start : r.char_end].split()) == r.text
         assert "  " not in r.text and "See Smith" not in r.text and "Speech by" not in r.text
     assert out["segment_id"].tolist() == ss.draw(speeches, 100)["segment_id"].tolist()
+
+
+_BOC_BODY = "The Bank of Canada today held its target for the overnight rate at 5 per cent."
+_BOC_TRAILER = (
+    "The next scheduled date for announcing the overnight rate target is June 1, 2022. "
+    "The Bank will publish its next full outlook for the economy and inflation, including "
+    "risks to the projection, in the MPR at the same time.\n\n"
+    "12 A market notice providing operational details will appear on the web site today."
+)
+
+
+def _boc(text, **kw):
+    kw = {"doc_id": "boc_fad_press_release_20220413", "bank": "boc"} | kw
+    return _doc(doc_type="statement", doc_subtype="fad_press_release", text=text, **kw)
+
+
+def test_boc_information_note_makes_the_rest_of_the_statement_admin():
+    for note in ("Information note", "Information note:", "Information notes"):
+        doc = _boc(f"{_BOC_BODY}\n\n{note}\n\n{_BOC_TRAILER}")
+        seg, _ = build(pd.DataFrame([doc]), pd.DataFrame({"doc_id": [], "turn_idx": []}))
+        assert seg["seg_type"].tolist() == ["text", "admin", "admin", "admin", "admin"]
+        assert seg["labelable"].tolist() == [True, False, False, False, False]
+        assert seg["text"].tolist()[1] == note
+        # Offsets are those of the sentence-by-sentence rules: the paragraph number is dropped.
+        assert seg["text"].tolist()[-1].startswith("A market notice")
+        assert all(
+            doc["text"][a:b] == t
+            for a, b, t in zip(seg["char_start"], seg["char_end"], seg["text"], strict=True)
+        )
+
+
+def test_boc_information_note_rule_is_for_boc_and_needs_the_line_alone():
+    text = f"{_BOC_BODY}\n\nInformation note\n\n{_BOC_TRAILER}"
+    plain = [seg_type(s, False) for s in _split(_BOC_TRAILER)]
+    assert plain == ["admin", "text", "text"]
+    # Another bank: each sentence is still judged on its own.
+    other = segment_document(_doc(text=text))
+    assert [r["seg_type"] for r in other] == ["text", "admin", *plain]
+    # Same segments either way; only the type differs.
+    boc = segment_document(_boc(text))
+    assert [(r["char_start"], r["char_end"]) for r in boc] == [
+        (r["char_start"], r["char_end"]) for r in other
+    ]
+    # A mention inside a sentence does not open the trailer.
+    prose = (
+        "Information note 3 explains the change in the timing of announcements in detail.\n\n"
+        "Inflation is expected to return to the 2 per cent target by the end of next year."
+    )
+    assert [r["seg_type"] for r in segment_document(_boc(prose))] == ["admin", "text"]
+
+
+def test_boc_information_note_block_ends_at_the_next_heading():
+    text = (
+        f"{_BOC_BODY}\n\nInformation note\n\n{_BOC_TRAILER}\n\nFootnotes\n\n"
+        "1. Effective January 30, the deposit rate will be set at 5 basis points below the "
+        "policy interest rate.\n\nBank of Canada announces an adjustment to the deposit rate\n\n"
+        "The intent of this change is to improve the circulation of settlement balances."
+    )
+    rows = segment_document(_boc(text))
+    assert [r["seg_type"] for r in rows] == [
+        "text", "admin", "admin", "admin", "admin", "heading", "text", "heading", "text",
+    ]  # fmt: skip
+    assert rows[-1]["heading"] == "Bank of Canada announces an adjustment to the deposit rate"
+    assert rows[4]["heading"] == ""
+
+
+def test_person_and_post_lines_are_attendance():
+    for line in (
+        "Dr. Manuel Ramos Francia, Subgobernador.",
+        "• Irene Espinosa Cantellano, Subgobernadora.",
+        "Rogelio Eduardo Ramírez de la O, Secretario de Hacienda y Crédito Público.",
+    ):
+        assert segments.seg_type(line, whole_paragraph=True) == "attendance", line
+    prose = "El Gobernador señaló que la inflación ha disminuido en los últimos meses."
+    assert segments.seg_type(prose, whole_paragraph=True) == "text"
+
+
+def test_boe_special_minutes_split():
+    head = "Minutes of the special Monetary Policy Committee meeting ending on 10 March 2020"
+    assert segments._boe_split(f"{head} Publication date. " + "x" * 400 + f" {head} 2") == 0
+    both = f"{head} " + "x" * 300 + " Monetary Policy Summary " + "y" * 400 + f" {head} 1 z"
+    assert both[segments._boe_split(both) :].startswith(head) and segments._boe_split(both) > 700

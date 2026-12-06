@@ -1,4 +1,5 @@
-"""Bank of England: MPC summary and minutes, press-conference opening remarks and transcripts.
+"""Bank of England: MPC summary and minutes, press-conference opening remarks and transcripts,
+the 11 March 2020 joint decision release and the June 2020 press-briefing transcript.
 
 ACCESS. ``https://www.bankofengland.co.uk/robots.txt`` (``User-agent: *``) disallows only
 ``/boeapps/...``, ``/error``, ``/forms``, ``/mfsd``, ``/search`` and ``/test-folder``; the generic
@@ -23,6 +24,11 @@ Sources (all from the bank's own site):
     so the links are read off each page. The 11 March 2020 conference has its own news page.
     Before Aug 2015 the report (and conference) came about a week after the decision, so a
     conference is paired with the latest decision announced up to ``PAIR_DAYS`` before it.
+  * Two documents sit outside those patterns. The decision of the special meeting ending on
+    10 March 2020 was announced on the 11th in a ``/news/`` release of the Bank's three policy
+    committees (``DECISION_RELEASES``); the meeting's own page, published on the 13th, carries
+    the minutes only. After the June 2020 meeting (not a report meeting) the Bank held a press
+    briefing by telephone and linked its transcript from the meeting page (``PRESS_BRIEFINGS``).
   * ``mpcvoting.xlsx`` is saved to raw (calendar) only; it is not parsed here. It is the
     cross-check for the meeting spine (its "Bank Rate Decisions" sheet).
 
@@ -36,9 +42,15 @@ Document subtypes:
     is a vote stub; the minutes themselves are the linked PDF.
   * ``opening_remarks`` and ``pressconf_transcript`` (pressconf): PDFs. The transcript is split
     into turns; slides PDFs are not ingested.
+  * ``joint_decision_release`` (statement), 11 March 2020 only: the HTML news release in which
+    the MPC, the FPC and the PRC announced their measures together. Its MPC section is the
+    decision text of the 10 March meeting; the FPC and PRC sections (countercyclical capital
+    buffer, supervisory guidance) are kept, because ``text`` is the document as published.
+  * ``press_briefing_transcript`` (pressconf), June 2020 only: the Q&A transcript of the "MPC
+    decision press briefing" (PDF), split into turns like a press-conference transcript. It has
+    no opening remarks and no report, so it is not a ``pressconf_transcript``.
 
-Not ingested: the full Inflation / Monetary Policy Reports, the 11 March 2020 decision release
-(``/news/2020/march/boe-measures-to-respond-...``: a joint three-committee package, no subtype).
+Not ingested: the full Inflation / Monetary Policy Reports.
 """
 
 from __future__ import annotations
@@ -78,6 +90,8 @@ DOC_SUBTYPES = (
     ("minutes", "minutes"),
     ("pressconf", "opening_remarks"),
     ("pressconf", "pressconf_transcript"),
+    ("statement", "joint_decision_release"),
+    ("pressconf", "press_briefing_transcript"),
 )
 
 # --------------------------------------------------------------------------------------------
@@ -94,6 +108,15 @@ UNSCHEDULED = {date(2020, 3, 10), date(2020, 3, 19)}
 # and the decision was published on Monday 11 May, the date stamped on the release page.
 ANNOUNCED = {date(2020, 3, 10): date(2020, 3, 11)}
 PRESSCONF_UNSCHEDULED = {date(2020, 3, 10)}
+# Decisions announced in a news release of their own (keyed by the meeting's last day). The
+# 11 March 2020 package was issued jointly by the MPC, the FPC and the PRC.
+DECISION_RELEASES = {
+    date(2020, 3, 10): (
+        "/news/2020/march/boe-measures-to-respond-to-the-economic-shock-from-covid-19"
+    ),
+}
+# Meetings outside the report cycle followed by a press briefing whose transcript was published.
+PRESS_BRIEFINGS = {date(2020, 6, 17)}
 # Months (of the meeting's last day) with a press conference.
 _REGULAR_MONTHS = (2, 5, 8, 11)
 PRESSCONF_MONTHS: dict[int, tuple[int, ...]] = {y: _REGULAR_MONTHS for y in range(2015, 2026)} | {
@@ -348,6 +371,7 @@ class Loaded:
     summary: list[Page] = field(default_factory=list)  # /monetary-policy-summary-and-minutes/
     old_decision: list[Page] = field(default_factory=list)  # Jan-Jul 2015
     old_minutes: list[Page] = field(default_factory=list)
+    releases: list[Page] = field(default_factory=list)  # DECISION_RELEASES pages
     reports: list[tuple[str, date | None, list[tuple[str, str]]]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
@@ -420,6 +444,14 @@ def load_pages(store: Store, start: date, end: date) -> Loaded:
             else:
                 out.old_minutes.append(parse_page(html, path))
             continue
+        if path in DECISION_RELEASES.values():
+            if in_years(path.split("/")[2]):
+                html = _fetch_html(store, path, refresh=False)
+                if html is None:
+                    out.notes.append(f"decision release unavailable: {path}")
+                else:
+                    out.releases.append(parse_page(html, path))
+            continue
         for rx in _REPORT_RES:
             m = rx.match(path)
             if m:
@@ -458,6 +490,16 @@ def minutes_pdf(page: Page) -> str | None:
         core = page.path.rsplit("/", 1)[-1].removeprefix("mpc-")
         urls = [u for u in urls if u.lower().endswith(f"{core}.pdf")]
     return urls[0] if len(urls) == 1 else None
+
+
+def briefing_transcripts(page: Page) -> list[str]:
+    """Press-briefing transcript PDFs linked from a meeting page (June 2020 is the only one)."""
+    urls = [
+        u
+        for t, u in page.pdfs
+        if _MINUTES_PDF_DIR in u and "transcript" in f"{t} {u.rsplit('/', 1)[-1]}".lower()
+    ]
+    return list(dict.fromkeys(urls))
 
 
 def pdf_meeting_end(raw: bytes) -> date | None:
@@ -585,6 +627,35 @@ def discover(store: Store, start: date, end: date) -> Discovery:
         else:
             add_ref(DocRef(CODE, "statement", "mp_summary_minutes", d, pdf, "pdf",
                            pg.published, pg.title))  # fmt: skip
+        brief = briefing_transcripts(pg)
+        if len(brief) > 1:
+            notes.append(f"{pg.path}: {len(brief)} candidate briefing transcripts: {brief}")
+        elif brief:
+            if d not in PRESS_BRIEFINGS:
+                notes.append(f"{pg.path}: briefing transcript at a meeting not in PRESS_BRIEFINGS")
+            add_ref(DocRef(CODE, "pressconf", "press_briefing_transcript", d, brief[0], "pdf",
+                           pg.published, None))  # fmt: skip
+        elif d in PRESS_BRIEFINGS:
+            notes.append(f"{pg.path}: no briefing transcript link (expected one for {d})")
+
+    # -- decisions announced in a news release of their own (11 March 2020) ----------------------
+    by_path = {pg.path: pg for pg in L.releases}
+    for d, path in sorted(DECISION_RELEASES.items()):
+        m = meetings.get(d)
+        if m is None:  # the meeting is out of range, or its own page was not found
+            continue
+        pg = by_path.get(path)
+        if pg is None:
+            notes.append(f"{path}: decision release of meeting {d} not available; not ingested")
+            continue
+        if pg.published != m.announcement_date or pg.ended not in (None, d):
+            notes.append(
+                f"{path}: published {pg.published}, names meeting {pg.ended}; expected the "
+                f"release of meeting {d} announced {m.announcement_date}; skipped"
+            )
+            continue
+        add_ref(DocRef(CODE, "statement", "joint_decision_release", d, _url(path), "html",
+                       pg.published, pg.title))  # fmt: skip
 
     # -- Jan-Jul 2015: decision release + minutes (the minutes page names the meeting) ----------
     min_by_end: dict[date, Page] = {}
@@ -666,10 +737,6 @@ def discover(store: Store, start: date, end: date) -> Discovery:
                 f"{m.announcement_date} (meeting {m.decision_date})"
             )
 
-    notes.append(
-        "not ingested: 11 March 2020 decision release "
-        "(/news/2020/march/boe-measures-to-respond-to-the-economic-shock-from-covid-19)"
-    )
     return Discovery(sorted(meetings.values(), key=lambda m: m.decision_date), refs, notes)
 
 
@@ -680,6 +747,10 @@ def expected_empty(meeting: Meeting, doc_subtype: str, today: date) -> str | Non
         return "before Aug 2015 the decision (mp_decision) and minutes were separate releases"
     if doc_subtype in ("mp_decision", "minutes") and not old:
         return "from Aug 2015 summary and minutes are one release (mp_summary_minutes)"
+    if doc_subtype == "joint_decision_release" and d not in DECISION_RELEASES:
+        return "no separate decision release: only the 11 March 2020 joint package has one"
+    if doc_subtype == "press_briefing_transcript" and d not in PRESS_BRIEFINGS:
+        return "no press briefing transcript: published for the June 2020 meeting only"
     if doc_subtype in ("opening_remarks", "pressconf_transcript"):
         if d in PRESSCONF_UNSCHEDULED:
             return None
@@ -780,18 +851,20 @@ def _parse_minutes_pdf(raw: bytes, ref: DocRef) -> ParsedDoc:
     )
 
 
-def _header_date(lines: list[str]) -> date | None:
-    for ln in lines:
-        m = re.search(_ORDINAL_DMY, ln)
-        if m:
-            return _dmy(*m.groups())
-    return None
+def _header_date(lines: list[str], last: bool = False) -> date | None:
+    """First date in the header lines; the last one where the title names the meeting first."""
+    found = [m.groups() for ln in lines for m in re.finditer(_ORDINAL_DMY, ln)]
+    if not found:
+        return None
+    return _dmy(*found[-1 if last else 0])
 
 
-def _checked_header_date(header: list[str], ref: DocRef, warnings: list[str]) -> date | None:
+def _checked_header_date(
+    header: list[str], ref: DocRef, warnings: list[str], last: bool = False
+) -> date | None:
     """Date printed in the PDF header, unless it is far from the report's own date (a typo in the
     source: the Feb 2023 opening remarks are headed "Thursday 2 February 2022")."""
-    d = _header_date(header)
+    d = _header_date(header, last)
     if d is not None and ref.release_date is not None and abs((d - ref.release_date).days) > 7:
         warnings.append(f"header date {d} differs from the report page's {ref.release_date}")
         return None
@@ -1029,11 +1102,22 @@ def _parse_transcript(raw: bytes, ref: DocRef) -> ParsedDoc:
     n_journalist = sum(1 for t in turns if t.role == "journalist")
     if n_journalist < 5:  # a Q&A has ~15-35 questions: the questions are not labelled here
         warnings.append(f"only {n_journalist} journalist turn(s): questions probably unlabelled")
-    release = _checked_header_date(header, ref, warnings)
+    # The briefing's title names the meeting ("... meeting ending on 17 June 2020 Press Briefing
+    # Thursday 18 June 2020"): the briefing's own date is the last one, and the first is checked
+    # against the spine.
+    briefing = ref.doc_subtype == "press_briefing_transcript"
+    release = _checked_header_date(header, ref, warnings, last=briefing)
+    stated = None
+    if briefing:
+        end = meeting_dates(" ".join(header), None)[1]
+        stated = (end, end) if end else None
+        if end is not None and end != ref.meeting_date:
+            warnings.append(f"header says the meeting ended {end}, spine has {ref.meeting_date}")
     return ParsedDoc(
         title=clean(" ".join(header[:2])) if header else None,
         text="\n\n".join(paragraphs(pages)),
         release_date=release,
+        stated_dates=stated,
         turns=turns,
         warnings=warnings,
     )
@@ -1046,6 +1130,6 @@ def parse(raw: bytes, ref: DocRef) -> ParsedDoc:
         return _parse_minutes_pdf(raw, ref)
     if ref.doc_subtype == "opening_remarks":
         return _parse_opening(raw, ref)
-    if ref.doc_subtype == "pressconf_transcript":
+    if ref.doc_subtype in ("pressconf_transcript", "press_briefing_transcript"):
         return _parse_transcript(raw, ref)
     raise ValueError(f"no parser for {ref.doc_subtype} ({ref.source_format})")
