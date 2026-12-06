@@ -374,3 +374,135 @@ manifest; API keys come from `.env` and are redacted from everything stored.
 - **Revisions:** at Fed meetings the as-known core PCE inflation differs from today's figure by
   0.14 pp on average (up to 0.66); ECB headline HICP 0.03 (up to 0.29); Canadian CPI is
   essentially unrevised.
+
+## Normalised tables
+
+Built from `documents` and `pressconf_turns`; `documents.text` is never changed. See
+`docs/nlp_plan.md` (stage 1) and `docs/labelling_codebook.md`.
+
+```bash
+uv run python -m cb_nlp.normalize.segments   # ~1 minute -> segments.parquet, doc_roles.parquet
+uv run python -m cb_nlp.normalize.sample     # -> data/labels/hand_sample_v0.2.csv
+uv run python -m cb_nlp.ingest.macro.policy_rates     # fetch daily policy rates
+uv run python -m cb_nlp.normalize.policy_decisions    # -> policy_rates.parquet, policy_decisions.parquet
+```
+
+### `doc_roles` (2,556 rows, one per document)
+
+Maps each `doc_subtype` to a role that is comparable across banks (`src/cb_nlp/normalize/roles.py`).
+
+| Column | Meaning |
+|---|---|
+| `doc_role` | `decision_text`, `deliberation_text`, `pressconf_text`, `other`, or `split` |
+| `role_rank` | 1 = preferred among alternatives for the same meeting and role |
+| `classifiable` | False for Bank of Korea one-line decisions (53) and vote summaries (70) |
+| `canonical` | The one document used per meeting and role |
+| `in_scope_v1` | Statements and minutes; press conferences are outside version 1 |
+
+- **Bank of England** `mp_summary_minutes` is `split`: the summary is decision text and the
+  minutes are deliberation text, assigned per sentence.
+- **Banco de México**: the English version is canonical when it exists (70 meetings), the
+  Spanish one otherwise (27 statements, 26 minutes).
+- **RBI**: the MPC resolution is canonical from 2016-10; the Governor's statement before that
+  (12 meetings). Regulatory statements are `other`.
+- **Bank of Japan**: minutes are canonical; the Summary of Opinions is rank 2. The Summary is
+  published about a week after the meeting and the minutes after the next one, so which to
+  use for prediction is an open decision.
+- 981 of 1,034 meetings have a canonical decision text. The other 53 are Bank of Korea
+  meetings before 2020-07 where only the one-line decision exists.
+
+### `segments` (433,300 rows, one per sentence)
+
+| Column | Meaning |
+|---|---|
+| `segment_id` | `{doc_id}_p{paragraph}_s{sentence}` |
+| `char_start`, `char_end` | Offsets into `documents.text`; the slice reproduces `text` exactly |
+| `seg_type` | `text`, `heading`, `attendance`, `vote`, `admin`, `footnote`, `table`, `fragment` |
+| `heading` | Nearest heading above the sentence |
+| `doc_role`, `role_rank`, `canonical`, `in_scope_v1` | From `doc_roles`; role is per sentence for BoE |
+| `speaker_role` | Press conferences only: `official`, `journalist`, `moderator`, `unknown` |
+| `labelable` | Prose of 40 to 1,200 characters, classifiable document, not a journalist or moderator |
+| `in_wcb`, `in_wcb_labeled` | Also in the WCB sentence corpus / among its 25,000 hand labels |
+| `doc_sha256`, `segmenter_version` | For keeping labels valid across rebuilds |
+
+| | Sentences |
+|---|---:|
+| All | 433,300 |
+| Labelable | 343,104 |
+| Labelable, statements and minutes | 262,642 (decision 39,758; deliberation 222,884) |
+| of which canonical documents | 213,862 |
+| of which Spanish | 45,318 (9,108 in canonical documents) |
+| Among the WCB hand labels (exclude from evaluation) | 6,950 |
+
+- **Share of prose.** In statements and minutes, 96% of characters are in `text` segments. By
+  sentence count: text 88%, headings 5%, attendance 3%, tables 1.5%, the rest under 1% each.
+- **Agreement with the WCB splitter.** WCB sentences from 2015 on that reappear verbatim (case
+  and punctuation ignored) in our segments: BoC 100%, RBA 100%, ECB 99%, BoE 94%, Fed 94%,
+  SNB 94%, Banxico 91%, BoJ 89%, RBI 81%. Bank of Korea is 4% because WCB used the full
+  minutes, which we do not have.
+
+Known limits of this version:
+
+- `seg_type` is rule-based. Footnotes that read like sentences (Bank of Japan "1 English
+  translation prepared by ...") still count as `text`.
+- Lines broken mid-sentence in Bank of Japan PDFs produce a few truncated sentences. One
+  document wrapped at a fixed width (`boe_mp_summary_minutes_20211102`) is detected and its
+  sentences rejoined; they contain line breaks.
+- In PDF sources the title is glued to the opening sentence (SNB, Norges Bank, BoE).
+- Dropped "ti" ligatures ("polí ca") affect under 0.5% of Spanish Banxico sentences and
+  0.02% of English ones.
+- Per-bank sections (staff review, members' discussion, decision paragraph) are not tagged
+  yet; `heading` carries the raw heading for that step.
+- 5,815 press-conference sentences have `speaker_role = unknown` (speaker lines and 32 turns
+  that could not be located) and are not labelable.
+- 71 segments exceed 1,200 characters (mostly Bank of Japan name lists) and are not labelable.
+
+### `policy_decisions` (1,034 rows, one per meeting) and `policy_rates` (54,162 daily rows)
+
+The outcome of each meeting: `rate_before`, `rate_after`, `change_bp`, `action` (cut / hold /
+hike), `effective_date`, `rate_name`, and `decision_basis` (where the value comes from).
+
+A change in the daily series belongs to the meeting announced most recently on or before the
+day the new rate first appears, if that is within 10 days. This matters because rates usually
+take effect after the announcement: 1 day for the Fed and RBA, 6 days for every ECB change.
+The builder refuses to write the table unless, for each bank, the changes assigned to meetings
+add up to the move in the series.
+
+| Bank | Rate | Source |
+|---|---|---|
+| Fed | Midpoint of the target range; bounds in `target_lower_after`, `target_upper_after` | BIS; bounds from FRED |
+| ECB | Deposit facility rate; main refinancing rate in `mro_before`, `mro_after`, `mro_change_bp` | ECB data portal |
+| BoJ | None before 2016-01-29; rate on policy-rate balances; short-term rate under yield-curve control from 2016-09-21; overnight call rate from 2024-03-21 | BIS from 2016-09-21; one value from the January 2016 statement before that |
+| SNB | Midpoint of the 3-month Libor target range to 2019-06-12, then the SNB policy rate | BIS |
+| RBA, BoC, BoE, Norges Bank, Banxico | Each bank's policy rate | BIS |
+| Bank of Korea | Base Rate | BIS to 2026-11-02; the 2026-11-26 decision from the statement text |
+| RBI | Policy repo rate | BIS to 2026-10-19; the 2026-12-04 decision from the RBI's current-rates page |
+
+| Bank | Cut | Hold | Hike | No rate |
+|---|---:|---:|---:|---:|
+| Banxico | 28 | 39 | 30 | 0 |
+| BoC | 14 | 67 | 16 | 0 |
+| BoE | 9 | 78 | 17 | 0 |
+| BoJ | 1 | 81 | 6 | 14 |
+| BoK | 11 | 79 | 15 | 0 |
+| ECB | 11 | 73 | 12 | 0 |
+| Fed | 11 | 65 | 21 | 0 |
+| Norges Bank | 8 | 62 | 20 | 0 |
+| RBA | 13 | 92 | 18 | 0 |
+| RBI | 18 | 47 | 10 | 0 |
+| SNB | 7 | 36 | 5 | 0 |
+
+- **ECB.** The action is defined on the deposit rate, so December 2015 and September 2019
+  (deposit rate only, −10bp) count as cuts. The BIS euro-area series switches from the main
+  refinancing rate to the deposit rate in September 2024 and is not used.
+- **Regime changes** (`regime_change = True`, four meetings) have no `change_bp`:
+  `boj_20160129` (negative rate introduced, action "cut" by judgement), `boj_20160921`
+  (hold), `boj_20240319` (action "hike"), `snb_20190613` (hold).
+- **Bank of Japan 2015.** 14 meetings have no rate and no action: the target then was the
+  monetary base, not a rate.
+- **No unmatched changes.** Every change in every series maps to a meeting, including the March
+  2020 emergency cuts.
+- **Check against statement text.** The rate level in the table appears in the meeting's
+  statement for 1,017 of 1,020 meetings; the other three statements state no level.
+- `other_instrument_change` (asset purchases, yield-curve control, FX) is empty for every row:
+  no source was used for it.

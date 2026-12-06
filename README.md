@@ -29,6 +29,8 @@ uv run python -m spacy download en_core_web_sm
 uv run python -m cb_nlp.ingest.bis   # ~130 MB download -> data/processed/bis_speeches.parquet
 uv run python -m cb_nlp.ingest.wcb   # ~35 MB download  -> data/processed/wcb_*.parquet
 uv run python -m cb_nlp.backup       # copy data/raw to backup_dir in .env (incremental, checksummed)
+uv run python -m cb_nlp.normalize.segments   # sentence table and document roles (~1 minute)
+uv run python -m cb_nlp.normalize.policy_decisions   # rate decision per meeting (after ingest.macro.policy_rates)
 ```
 
 | Output | Source | Contents |

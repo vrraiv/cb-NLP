@@ -33,6 +33,14 @@ train/val/test splits (70/15/15). Text is lower-cased.
 
 ## Stage 1: normalisation
 
+Status, 2026-12-05: `policy_decisions` (item 1, without the other-instruments flag),
+`doc_roles` and `segments` are built (items 2 and 4, and a first version of
+3, 6 and 7: artefacts were checked by sentence counts and lengths per bank, year and source format); see "Normalised tables" in `docs/data_catalogue.md`. The labelling codebook is
+in `docs/labelling_codebook.md` (choices confirmed 2026-12-06) with a hand-labelling sample of
+99 sentences from the corpus and 22 from BIS speeches. Still to do:
+per-bank section tags (staff review vs discussion vs decision), the language decision for
+Banxico, and release dates for 9 RBA minutes.
+
 New tables in `data/processed/`; `documents.text` is never modified.
 
 1. **`policy_decisions`** (one row per meeting): policy rate before and after, change in basis

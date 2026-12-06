@@ -1,0 +1,285 @@
+"""Sentence table for the whole corpus.
+
+    uv run python -m cb_nlp.normalize.segments
+
+Writes ``data/processed/segments.parquet`` (one row per sentence) and ``doc_roles.parquet`` (one
+row per document). ``documents.text`` is read, never changed: every segment is a pair of
+character offsets into it, and ``text[char_start:char_end]`` reproduces the segment exactly.
+
+``seg_type`` says what a segment is, so that non-prose can be left out:
+
+    text        a sentence of prose; the only type that is classified
+    heading     a short line without sentence punctuation (the nearest one above a segment is
+                carried in ``heading``)
+    attendance  a list of names
+    vote        a roll call of votes
+    admin       release notes, publication dates, contacts, links
+    footnote    numbered references
+    table       mostly numbers
+    fragment    too short to judge
+
+For press conferences ``speaker_role`` is taken from ``pressconf_turns``; journalists' and
+moderators' sentences are kept but are never labelable. ``labelable`` is the filter for sampling
+and classification. ``in_wcb`` marks sentences that also appear in the WCB corpus (the source of
+the stance labels) and ``in_wcb_labeled`` those among its 25,000 hand-labelled sentences, which
+must be excluded from any evaluation.
+"""
+
+from __future__ import annotations
+
+import argparse
+import bisect
+import re
+import unicodedata
+
+import pandas as pd
+
+from cb_nlp.normalize import roles
+from cb_nlp.normalize.sentences import VERSION, hard_wrapped, paragraphs, sentences
+from cb_nlp.paths import PROCESSED
+
+MIN_CHARS, MAX_CHARS = 40, 1200
+
+_ADMIN = re.compile(
+    r"https?://|www\.|\.aspx\b|^Press Release\s*:|Publication date:|^Notes to Editors"
+    r"|^Information note|^For (further|media|more) (information|inquiries|enquiries)"
+    r"|^Contacts?\s*:|^Media (contact|enquiries|inquiries)|Chief General Manager\s*$"
+    r"|(minutes|account|summary|statement|report|transcript)[^.]{0,80} will be "
+    r"(published|released|made available)"
+    r"|^Release of the next|next (scheduled )?(meeting|date|monetary policy|announcement)"
+    r"[^.]{0,60}\b(is|are|will be|would be) (scheduled|held|on|published|announced)"
+    r"|^The next (scheduled date|meeting|full update)|\((XLSX|PDF|pdf)\b|^Enquiries"
+    r"|^These are the minutes of|^They are (also )?available|^Implementation Note"
+    r"|^Last update|^Related (information|links)|^Reproduction is permitted"
+    r"|^Pr[oó]xima|ser[aá] publicad[ao]|^\[Under Section",
+    re.IGNORECASE,
+)
+_VOTE = re.compile(
+    r"^Voting (for|against)\b|^Votes? (for|against)\b|^(In favou?r|Against)\s*:"
+    r"|^Vot(aron|ó) (a favor|en contra)",
+    re.IGNORECASE,
+)
+_PRESENT = re.compile(
+    r"^(PRESENT|Members? (Present|Participating)|Others? (Present|Participating)"
+    r"|Policy Board Members Present|The following members of the Committee were present"
+    r"|Asistentes|Participants)\b",
+    re.IGNORECASE,
+)
+_FOOTNOTE = re.compile(r"^\[?\d{1,3}\]?\s+\S")
+_CITATION = re.compile(
+    r"doi:|\bVol\.|\bpp\.|\(\d{4}\)|Working Paper|Journal|\bSee\b|Ibid", re.IGNORECASE
+)
+_SPEAKER_LABEL = re.compile(r"^[A-Z][A-Z .'\-]{2,40}[.:]$")
+_STOP = {
+    "of", "the", "and", "for", "de", "del", "la", "y", "to", "in", "on", "at", "as", "a",
+    "an", "was", "were", "also", "by", "el", "los", "las", "en",
+}  # fmt: skip
+_PARA_NUMBER = re.compile(r"(?:\d{1,3}[.:)]?\s+(?=[A-Z\"“‘]))?")
+_TERMINAL = ".!?…"
+_CLOSERS = "\"'”’»)]"
+_WORD = re.compile(r"[^\W\d_]+(?:['’\-][^\W\d_]+)*")
+
+
+def _cap_ratio(text: str) -> tuple[float, int]:
+    words = [w for w in _WORD.findall(text) if len(w) > 1 and w.lower() not in _STOP]
+    if not words:
+        return 0.0, 0
+    return sum(w[0].isupper() for w in words) / len(words), len(words)
+
+
+def seg_type(text: str, whole_paragraph: bool) -> str:
+    """Classify one sentence; ``whole_paragraph`` is True when it is its paragraph's only one."""
+    if _ADMIN.search(text):
+        return "admin"
+    solid = [c for c in text if not c.isspace()]
+    alpha = sum(c.isalpha() for c in solid) / len(solid) if solid else 0.0
+    stripped = text.rstrip(_CLOSERS)
+    unterminated = not stripped or stripped[-1] not in _TERMINAL
+    # Mostly numbers. A full sentence that quotes several figures is still prose.
+    if alpha < 0.4 or (alpha < 0.55 and (unterminated or len(text.split()) < 8)):
+        return "table"
+    if _VOTE.search(text):
+        return "vote"
+    if _FOOTNOTE.match(text) and _CITATION.search(text):
+        return "footnote"
+    ratio, n_words = _cap_ratio(text)
+    if _PRESENT.match(text) and (ratio >= 0.5 or len(text) < 80):
+        return "attendance"
+    if n_words >= 5 and ratio >= 0.72 and (text.count(",") >= 2 or text.count(";") >= 1):
+        return "attendance"
+    first = text.lstrip("\"'“‘«([¿¡")[:1]
+    if _SPEAKER_LABEL.match(text) and len(text.split()) <= 6:
+        return "heading"
+    if (
+        whole_paragraph
+        and unterminated
+        and len(text) <= 120
+        and len(text.split()) <= 16
+        and (first.isupper() or first.isdigit())
+    ):
+        return "attendance" if (n_words >= 2 and ratio == 1.0 and "," in text) else "heading"
+    if len(text) < 25 or len(text.split()) < 4:
+        return "fragment"
+    return "text"
+
+
+_BOE_MINUTES = re.compile(r"Minutes of the Monetary Policy Committee meeting ending on")
+
+
+def _boe_split(text: str) -> int | None:
+    """Offset where the minutes start in a combined BoE summary-and-minutes document."""
+    hits = [m.start() for m in _BOE_MINUTES.finditer(text)]
+    # The PDF cover repeats the title at offset 0; the minutes proper start at the last match.
+    hits = [h for h in hits if h > 200]
+    return hits[-1] if hits else None
+
+
+def _turn_spans(text: str, turns: pd.DataFrame) -> list[tuple[int, int, str]]:
+    spans, pos = [], 0
+    for t in turns.itertuples():
+        i = text.find(t.text, pos)
+        if i < 0:
+            continue
+        spans.append((i, i + len(t.text), t.role))
+        pos = i + len(t.text)
+    return spans
+
+
+def segment_document(doc: pd.Series, turns: pd.DataFrame | None = None) -> list[dict]:
+    """All segments of one document, in order."""
+    text = doc["text"]
+    role = roles.ROLES[(doc["bank"], doc["doc_subtype"])]
+    split_at = _boe_split(text) if role.role == roles.SPLIT else None
+    spans = _turn_spans(text, turns) if turns is not None and len(turns) else []
+    is_pressconf = role.role == roles.PRESSCONF
+    starts = [a for a, _, _ in spans]
+
+    rows, heading, k = [], "", 0
+    for p, (a, b) in enumerate(paragraphs(text, wrapped=hard_wrapped(text))):
+        sents = sentences(text, a, b)
+        for s, (i, j) in enumerate(sents):
+            kind = seg_type(text[i:j], whole_paragraph=len(sents) == 1)
+            if s == 0 and kind == "text":
+                # Paragraph numbers ("23 Cost pressures...", "4. The MPC...") are not prose.
+                i += _PARA_NUMBER.match(text[i:j]).end()
+            seg = text[i:j]
+            if kind == "heading":
+                heading = seg
+            if role.role == roles.SPLIT:
+                seg_role = (
+                    roles.DELIBERATION if split_at is not None and i >= split_at else roles.DECISION
+                )
+            else:
+                seg_role = role.role
+            speaker = None
+            if is_pressconf:
+                speaker = "official" if not spans else "unknown"
+                # A turn that opens inside the sentence: drop the speaker label before it.
+                n = bisect.bisect_right(starts, i)
+                if n < len(starts) and starts[n] < j:
+                    i = starts[n]
+                    seg = text[i:j]
+                mid = (i + j) // 2
+                while k < len(spans) and spans[k][1] <= mid:
+                    k += 1
+                if k < len(spans) and spans[k][0] <= mid:
+                    speaker = spans[k][2]
+            rows.append(
+                {
+                    "segment_id": f"{doc['doc_id']}_p{p:04d}_s{s:03d}",
+                    "doc_id": doc["doc_id"],
+                    "para_idx": p,
+                    "sent_idx": s,
+                    "char_start": i,
+                    "char_end": j,
+                    "text": seg,
+                    "n_chars": j - i,
+                    "seg_type": kind,
+                    "heading": "" if kind == "heading" else heading,
+                    "doc_role": seg_role,
+                    "speaker_role": speaker,
+                }
+            )
+    return rows
+
+
+def wcb_key(s: str) -> str:
+    """Form in which a sentence is compared with the lower-cased WCB sentences."""
+    s = unicodedata.normalize("NFKC", s).lower()
+    s = s.translate(str.maketrans("’‘“”–—‐‑", "''\"\"----"))
+    return re.sub(r"[^a-z0-9]+", " ", s).strip()
+
+
+def build(
+    documents: pd.DataFrame,
+    turns: pd.DataFrame,
+    wcb: pd.DataFrame | None = None,
+    wcb_labeled: pd.DataFrame | None = None,
+):
+    """Return ``(segments, doc_roles)`` for the given documents."""
+    dr = roles.doc_roles(documents)
+    by_doc = {k: g.sort_values("turn_idx") for k, g in turns.groupby("doc_id")}
+    rows: list[dict] = []
+    for _, doc in documents.iterrows():
+        rows.extend(segment_document(doc, by_doc.get(doc["doc_id"])))
+    seg = pd.DataFrame(rows)
+    meta = documents[
+        ["doc_id", "meeting_id", "bank", "doc_type", "doc_subtype", "language", "release_date"]
+    ].merge(dr[["doc_id", "role_rank", "classifiable", "canonical"]], on="doc_id")
+    meta["doc_sha256"] = documents["sha256"].to_numpy()
+    seg = seg.merge(meta, on="doc_id", how="left", validate="m:1")
+    seg["in_scope_v1"] = seg["doc_role"].isin(roles.V1_ROLES)
+    seg["labelable"] = (
+        (seg["seg_type"] == "text")
+        & seg["n_chars"].between(MIN_CHARS, MAX_CHARS)
+        & seg["classifiable"]
+        & (seg["doc_role"] != roles.OTHER)
+        & (seg["speaker_role"].isna() | (seg["speaker_role"] == "official"))
+    )
+    key = seg["text"].map(wcb_key)
+    for col, frame in (("in_wcb", wcb), ("in_wcb_labeled", wcb_labeled)):
+        seg[col] = False
+        if frame is not None and len(frame):
+            seg[col] = key.isin(set(frame["sentence"].dropna().map(wcb_key)) - {""})
+    seg["segmenter_version"] = VERSION
+    cols = [
+        "segment_id", "doc_id", "meeting_id", "bank", "doc_type", "doc_subtype", "doc_role",
+        "role_rank", "canonical", "in_scope_v1", "language", "release_date", "para_idx",
+        "sent_idx", "char_start", "char_end", "n_chars", "seg_type", "heading", "speaker_role",
+        "labelable", "in_wcb", "in_wcb_labeled", "text", "doc_sha256", "segmenter_version",
+    ]  # fmt: skip
+    return seg[cols], dr
+
+
+def main(argv: list[str] | None = None) -> int:
+    argparse.ArgumentParser(description=__doc__.split("\n\n")[0]).parse_args(argv)
+    documents = pd.read_parquet(PROCESSED / "documents.parquet")
+    turns = pd.read_parquet(PROCESSED / "pressconf_turns.parquet")
+    wcb = [
+        pd.read_parquet(path, columns=["sentence"]) if path.exists() else None
+        for path in (PROCESSED / "wcb_sentences.parquet", PROCESSED / "wcb_labeled.parquet")
+    ]
+    seg, dr = build(documents, turns, *wcb)
+
+    text = dict(zip(documents["doc_id"], documents["text"], strict=True))
+    bad = sum(
+        text[d][a:b] != t
+        for d, a, b, t in zip(
+            seg["doc_id"], seg["char_start"], seg["char_end"], seg["text"], strict=True
+        )
+    )
+    if bad:
+        raise SystemExit(f"{bad} segments do not match their offsets")
+    seg.to_parquet(PROCESSED / "segments.parquet", index=False)
+    dr.to_parquet(PROCESSED / "doc_roles.parquet", index=False)
+    print(f"{len(seg):,} segments from {seg['doc_id'].nunique():,} documents")
+    print(
+        f"labelable {int(seg['labelable'].sum()):,}; in WCB {int(seg['in_wcb'].sum()):,}; "
+        f"in WCB labelled set {int(seg['in_wcb_labeled'].sum()):,}"
+    )
+    print(seg["seg_type"].value_counts().to_string())
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
