@@ -24,7 +24,15 @@ The model is loaded from the local Hugging Face cache only, unless ``--allow-dow
 
 Later stages should read English text through :func:`english_text`.
 
-Dependencies: torch, transformers and sentencepiece (the Marian tokenizer needs it), imported
+Memory. On Windows the NVIDIA driver lets a process that fills the card carry on in "shared
+GPU memory", which is system RAM: the run slows down and commits tens of gigabytes. The first
+full run did this (28 GB committed, 9.7 GB shared, for a 2.5 GB model), because beam search over
+the longest sentences leaves PyTorch's allocator holding many freed blocks of different sizes.
+The translator therefore caps PyTorch at the dedicated memory that is free when it starts, less
+``GPU_HEADROOM_GB``; at the cap PyTorch releases its cached blocks, and if that is not enough
+the batch is halved and retried.
+
+Dependencies: torch and transformers (MarianMT models also need sentencepiece), imported
 only when a model is loaded. ``--num-beams`` and ``--max-tokens`` are not part of the resume
 key: change them together with ``TRANSLATOR_VERSION``.
 """
@@ -42,6 +50,7 @@ from typing import Protocol
 
 import pandas as pd
 
+from cb_nlp.normalize import glossary
 from cb_nlp.paths import PROCESSED
 
 TRANSLATOR_VERSION = "1"  # bump when splitting, joining or generation settings change
@@ -55,6 +64,8 @@ SOURCE_TAG, TARGET_TAG = "spa_Latn", "eng_Latn"
 # which leaves the output room to be longer than the input without reaching the cap.
 MAX_SOURCE_TOKENS = 256
 MODEL_POSITIONS = 512
+# Dedicated GPU memory left unused, so that nothing goes to shared (system) memory.
+GPU_HEADROOM_GB = 1.0
 
 SEGMENTS = PROCESSED / "segments.parquet"
 TRANSLATED = PROCESSED / "segments_translated.parquet"
@@ -102,8 +113,8 @@ class Seq2SeqTranslator:
             from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
         except ImportError as exc:
             raise SystemExit(
-                f"{exc}\nThe translation model needs torch, transformers and sentencepiece: "
-                "uv sync --extra transformers, plus sentencepiece."
+                f"{exc}\nThe translation model needs torch and transformers: "
+                "uv sync --extra transformers."
             ) from exc
         source = {"revision": revision, "local_files_only": not allow_download}
         try:
@@ -117,6 +128,14 @@ class Seq2SeqTranslator:
         self._torch = torch
         if device is None:
             device = "cuda" if torch.cuda.is_available() else "cpu"
+        if str(device).startswith("cuda"):
+            free, total = torch.cuda.mem_get_info()
+            fraction = (free - GPU_HEADROOM_GB * 2**30) / total
+            if fraction <= 0:
+                raise SystemExit(
+                    "less than GPU_HEADROOM_GB of GPU memory is free; use --device cpu"
+                )
+            torch.cuda.set_per_process_memory_fraction(fraction)
         self._model.to(device).eval()
         # Multilingual models are told the output language by a forced first token.
         target = self._tokenizer.convert_tokens_to_ids(TARGET_TAG)
@@ -141,6 +160,17 @@ class Seq2SeqTranslator:
         return len(self._tokenizer(text, truncation=False)["input_ids"])
 
     def translate(self, texts: Sequence[str]) -> list[tuple[str, bool]]:
+        try:
+            return self._translate(texts)
+        except RuntimeError as exc:  # torch.OutOfMemoryError is a RuntimeError
+            if "out of memory" not in str(exc).lower() or len(texts) < 2:
+                raise
+        # Over the memory cap: drop the cached blocks and try again in two halves.
+        self._torch.cuda.empty_cache()
+        half = len(texts) // 2
+        return self.translate(texts[:half]) + self.translate(texts[half:])
+
+    def _translate(self, texts: Sequence[str]) -> list[tuple[str, bool]]:
         batch = self._tokenizer(list(texts), return_tensors="pt", padding=True, truncation=False)
         width = batch["input_ids"].shape[1]
         if width > self._positions:
@@ -389,10 +419,13 @@ def english_text(
     model_name: str | None = None,
     model_revision: str | None = None,
     translator_version: str | None = None,
+    use_glossary: bool = True,
 ) -> pd.DataFrame:
     """English text for every row of ``segments``, in the same order.
 
-    Columns: ``segment_id``, ``text_en``, ``translated``. English segments return their own
+    Columns: ``segment_id``, ``text_en``, ``translated``, ``text_en_raw``. A translation has
+    Banco de México's terms applied (:mod:`cb_nlp.normalize.glossary`) unless ``use_glossary``
+    is False; ``text_en_raw`` is the model's output, missing for English segments. English segments return their own
     text with ``translated`` False. Other segments return the translation with ``translated``
     True, or a missing ``text_en`` with ``translated`` False when there is none (or when the
     segment's text has changed since it was translated); the Spanish is never returned.
@@ -424,6 +457,13 @@ def english_text(
     usable = ~is_en & (found["text_source"] == found["text"]).to_numpy()
     out.loc[usable, "text_en"] = found["text_en"].to_numpy()[usable]
     out["translated"] = usable
+    out["text_en_raw"] = out["text_en"].where(usable)
+    if use_glossary and usable.any():
+        spanish = segments["text"].to_numpy()[usable]
+        raw = out.loc[usable, "text_en"]
+        out.loc[usable, "text_en"] = [
+            glossary.apply(s, e)[0] for s, e in zip(spanish, raw, strict=True)
+        ]
     return out
 
 

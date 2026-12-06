@@ -3,23 +3,30 @@
 Three fields are added to ``policy_decisions``: ``asset_purchase_change``, ``ycc_change`` and
 ``fx_measure_change``. Each is ``"ease"``, ``"tighten"`` or null (no change announced at that
 meeting; a programme that merely continues is null). ``other_instrument_change`` is True when
-any of the three is non-null. ``other_instrument_note`` says what the three values cannot.
+any of the three is non-null. ``other_instrument_note`` says what the three values cannot, and
+``other_instrument_source`` says which text of the meeting the quote was found in.
 
 No data series exists for this, so the values come from two steps:
 
-1. ``candidates``: a keyword rule pass over each meeting's decision statement (canonical
-   ``decision_text`` segments). A sentence is a candidate when it names an instrument and does
-   not occur verbatim in the same bank's previous statement, so a programme restated unchanged
-   proposes nothing. The rules only propose.
+1. Rule passes that only propose. ``candidates`` reads each meeting's decision statement
+   (canonical ``decision_text`` segments): a sentence is a candidate when it names an
+   instrument and does not occur verbatim in the same bank's previous statement, so a
+   programme restated unchanged proposes nothing. ``wide_candidates`` reads the rest of the
+   meeting's text (minutes, press conference, non-canonical statements; not journalists):
+   there a sentence must also carry an announcement word, and must not repeat the meeting's
+   own statement or the previous meeting's text.
 2. ``EVENTS``: the curated table. Every non-null value in the output comes from it, and each
-   entry quotes the statement. ``check`` refuses an entry whose quote is not in that meeting's
-   statement text; an entry without a quote (``source="manual"``) is allowed only for a
-   meeting whose statement text is missing from the corpus.
+   entry quotes text of that meeting. ``check`` refuses an entry whose quote is not found:
+   in the canonical decision statement by default, or in the document named by ``evidence``
+   (``doc_subtype/doc_role``, e.g. the ECB President's introductory statement). Words of
+   journalists, moderators and unidentified speakers never count. An entry without a quote
+   (``source="manual"``) is allowed only for a meeting with no text in the corpus at all.
 
 Conventions used when curating (the value is the direction of the change, not the stance):
 
 - Asset purchases cover outright purchases and sales of securities, reinvestment and run-off.
-  Lending facilities, repo operations and swap lines are out of scope.
+  Lending facilities, repo operations and swap lines are out of scope, and so are one-off
+  open market auctions for liquidity management (RBI).
 - Slowing or ending run-off is ``ease``; tapering purchases is ``tighten`` even though
   purchases continue.
 - Opposite moves in one field at one meeting (pace cut with a longer horizon, one programme
@@ -28,6 +35,10 @@ Conventions used when curating (the value is the direction of the change, not th
 - A step is recorded at the meeting that first announces it with a date or an amount, even
   conditionally (note ``conditional:``), and again at the meeting that adopts a conditional
   announcement (note ``confirms:``). Restating a step already decided is null.
+- A change to a small part of a programme is recorded with a note starting ``minor:``;
+  adjustments to purchase limits or eligibility that the bank calls technical are not recorded.
+- Only announcements of that meeting count. Text that recalls an earlier decision, or reports
+  another central bank's, is not evidence.
 - Widening a yield-curve-control band is ``tighten`` (the cap on yields is loosened), though
   the band is symmetric.
 - FX: a stated willingness to intervene is recorded only when it is introduced or the text
@@ -46,13 +57,19 @@ FIELDS = (ASSET, YCC, FX)
 VALUES = ("ease", "tighten")
 FLAG = "other_instrument_change"
 NOTE = "other_instrument_note"
-COLUMNS = (*FIELDS, NOTE)
+SOURCE = "other_instrument_source"
+COLUMNS = (*FIELDS, NOTE, SOURCE)
 SOURCES = ("statement", "manual")
+CANONICAL = "canonical_decision"  # label of a meeting's canonical decision_text
 
 
 @dataclass(frozen=True)
 class Event:
-    """One curated change: ``quote`` is verbatim from the meeting's decision statement."""
+    """One curated change: ``quote`` is verbatim from the meeting's text.
+
+    ``evidence`` is empty when the quote is in the canonical decision statement; otherwise it
+    names the document it is in, as ``doc_subtype/doc_role``.
+    """
 
     meeting_id: str
     field: str
@@ -60,6 +77,7 @@ class Event:
     quote: str
     note: str = ""
     source: str = "statement"
+    evidence: str = ""
 
 
 EVENTS: tuple[Event, ...] = (
@@ -69,6 +87,7 @@ EVENTS: tuple[Event, ...] = (
         ASSET,
         "tighten",
         "In October, the Committee will initiate the balance sheet normalization program",
+        "confirms: plan published on 2017-06-14",
     ),
     Event(
         "fed_20190731",
@@ -442,6 +461,14 @@ EVENTS: tuple[Event, ...] = (
         "CP and corporate bond purchases also increased",
     ),
     Event(
+        "boj_20200522",
+        ASSET,
+        "ease",
+        "until the end of March 2021, it will conduct additional purchases with the upper limit "
+        "of the amounts outstanding of 7.5 trillion yen for each asset",
+        "additional CP and corporate bond purchases extended by six months",
+    ),
+    Event(
         "boj_20201218",
         ASSET,
         "ease",
@@ -586,15 +613,14 @@ EVENTS: tuple[Event, ...] = (
         FX,
         "tighten",
         "For some quarters now, the focus has been on selling foreign currency.",
-        "first statement of foreign currency sales; describes practice already under way. "
-        "The sentence is dropped on 2023-12-14 without comment (not recorded)",
+        "first statement of foreign currency sales; describes practice already under way",
     ),
     Event(
         "snb_20260319",
         FX,
         "ease",
         "willingness to intervene in the foreign exchange market has increased",
-        "the wording reverts on 2026-09-24 without comment (not recorded)",
+        "reversed on 2026-09-24",
     ),
     # -- RBA ---------------------------------------------------------------------------
     Event(
@@ -730,32 +756,182 @@ EVENTS: tuple[Event, ...] = (
         "sheet, ending quantitative tightening.",
         "run-off ended; purchases restart for balance-sheet management",
     ),
+    # -- found outside the canonical decision statement -------------------------------------
+    Event(
+        "ecb_20150122",
+        ASSET,
+        "ease",
+        "it decided to launch an expanded asset purchase programme, encompassing the existing "
+        "purchase programmes for asset-backed securities and covered bonds",
+        evidence="statement_qa/pressconf_text",
+    ),
+    Event(
+        "ecb_20151203",
+        ASSET,
+        "ease",
+        "we decided to extend the asset purchase programme (APP)",
+        "reinvestment of principal payments also announced",
+        evidence="statement_qa/pressconf_text",
+    ),
+    Event(
+        "fed_20170614",
+        ASSET,
+        "tighten",
+        "providing the following additional details regarding the approach the FOMC intends to "
+        "use to reduce the Federal Reserve",
+        "conditional: run-off plan with caps published; the statement expects it to start "
+        "this year, without a date",
+        evidence="fomc_minutes/deliberation_text",
+    ),
+    Event(
+        "fed_20190320",
+        ASSET,
+        "ease",
+        "Today we announced that we intend to slow the runoff of our assets starting in May and "
+        "to cease runoff entirely in September of this year.",
+        "run-off slowed and its end announced; not in the FOMC statement",
+        evidence="transcript/pressconf_text",
+    ),
+    Event(
+        "boe_20210505",
+        ASSET,
+        "tighten",
+        "the pace of these continuing purchases could now be slowed somewhat",
+        "weekly pace of purchases slowed; target stock unchanged",
+        evidence="mp_summary_minutes/deliberation_text",
+    ),
+    Event(
+        "snb_20220616",
+        FX,
+        "tighten",
+        "If the Swiss franc were to weaken, however, we would also consider selling foreign "
+        "currency.",
+        "foreign currency sales introduced as an option; purchases remain possible if the franc "
+        "appreciates excessively",
+        evidence="introductory_remarks/pressconf_text",
+    ),
+    Event(
+        "snb_20231214",
+        FX,
+        "ease",
+        "we are no longer focusing on foreign currency sales",
+        "ends the focus on foreign currency sales stated on 2023-03-23",
+        evidence="introductory_remarks/pressconf_text",
+    ),
+    Event(
+        "rbi_20201009",
+        ASSET,
+        "ease",
+        "it has been decided to conduct open market operations (OMOs) in SDLs as a special case "
+        "during the current financial year",
+        "state development loans added to open market purchases; auction size also raised",
+        evidence="policy_statement/decision_text",
+    ),
+    Event(
+        "rbi_20210407",
+        ASSET,
+        "ease",
+        "we have decided to put in place what is termed as a secondary market G-sec acquisition "
+        "programme or G-SAP 1.0",
+        evidence="policy_statement/decision_text",
+    ),
+    Event(
+        "rbi_20210604",
+        ASSET,
+        "ease",
+        "It has also been decided to undertake G-SAP 2.0 in Q2:2021-22",
+        evidence="policy_statement/decision_text",
+    ),
+    Event(
+        "rbi_20211008",
+        ASSET,
+        "tighten",
+        "the need for undertaking further G-SAP operations at this juncture does not arise",
+        "G-SAP purchases stopped; the Reserve Bank says it stays ready to resume them",
+        evidence="policy_statement/decision_text",
+    ),
+    Event(
+        "rba_20210706",
+        YCC,
+        "tighten",
+        "the Board decided to retain the April 2024 bond as the target bond, rather than extend "
+        "the horizon to the bond with a maturity date of November 2024",
+        "target bond not rolled forward, so the horizon of the target shortens; target level "
+        "unchanged",
+        evidence="minutes/deliberation_text",
+    ),
+    Event(
+        "fed_20200916",
+        ASSET,
+        "tighten",
+        "purchase agency CMBS only as needed to sustain smooth market functioning, rather than "
+        "seek to steadily increase agency CMBS holdings",
+        "minor: agency CMBS purchases and reinvestment scaled back; Treasury and agency MBS "
+        "purchases unchanged",
+        evidence="fomc_minutes/deliberation_text",
+    ),
+    Event(
+        "boj_20260616",
+        ASSET,
+        "ease",
+        "From April 2027, the amount of its monthly purchases of JGBs will be about 2 trillion yen",
+        "reduction of JGB purchases halted from April 2027; the plan up to March 2027 is kept. "
+        "The plan is a separate release, in the corpus only as an attachment to the minutes",
+        evidence="minutes/deliberation_text",
+    ),
+    Event(
+        "snb_20260924",
+        FX,
+        "tighten",
+        "An increased willingness to intervene is no longer necessary in the current environment.",
+        "reverses the increased willingness to intervene stated on 2026-03-19",
+        evidence="summary_of_discussions/deliberation_text",
+    ),
 )
 
 
-# -- statement text ---------------------------------------------------------------------------
+# -- meeting text -----------------------------------------------------------------------------
+
+_NOT_OFFICIAL = ("journalist", "moderator", "unknown")
 
 
 def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def statement_sentences(segments: pd.DataFrame) -> dict[str, list[str]]:
-    """Sentences of each meeting's decision statement, in document order.
+def meeting_sentences(segments: pd.DataFrame) -> pd.DataFrame:
+    """Every usable sentence of every meeting: ``meeting_id``, ``source``, ``sentence``.
 
-    ``segments`` is ``segments.parquet``; only canonical ``decision_text`` documents are used
-    (so Banco de Mexico before May 2018 is Spanish and Bank of Korea before July 2020 is
-    absent).
+    ``segments`` is ``segments.parquet``. ``source`` is ``CANONICAL`` for canonical
+    ``decision_text`` (so Banco de Mexico before May 2018 is Spanish and Bank of Korea before
+    July 2020 has none) and ``doc_subtype/doc_role`` for everything else. Press-conference
+    turns of journalists, moderators and unidentified speakers are left out.
     """
-    seg = segments[(segments.doc_role == "decision_text") & segments.canonical]
+    seg = segments
+    if "speaker_role" in seg.columns:
+        seg = seg[~seg.speaker_role.isin(_NOT_OFFICIAL)]
     seg = seg.sort_values(["meeting_id", "doc_id", "para_idx", "sent_idx"])
+    canonical = (seg.doc_role == "decision_text") & seg.canonical
+    source = (seg.doc_subtype + "/" + seg.doc_role).where(~canonical, CANONICAL)
+    return pd.DataFrame(
+        {
+            "meeting_id": seg.meeting_id.to_numpy(),
+            "source": source.to_numpy(),
+            "sentence": [_norm(t) for t in seg.text],
+        }
+    )
+
+
+def statement_sentences(sentences: pd.DataFrame) -> dict[str, list[str]]:
+    """Sentences of each meeting's canonical decision statement, in document order."""
+    own = sentences[sentences.source == CANONICAL]
     out: dict[str, list[str]] = {}
-    for mid, text in zip(seg.meeting_id, seg.text, strict=True):
-        out.setdefault(mid, []).append(_norm(text))
+    for mid, sent in zip(own.meeting_id, own.sentence, strict=True):
+        out.setdefault(mid, []).append(sent)
     return out
 
 
-# -- rule pass --------------------------------------------------------------------------------
+# -- rule passes ------------------------------------------------------------------------------
 
 _SKIP = re.compile(r"purchasing power|purchasing managers|poder adquisitivo", re.IGNORECASE)
 RULES: dict[str, re.Pattern[str]] = {
@@ -779,16 +955,26 @@ RULES: dict[str, re.Pattern[str]] = {
     FX: re.compile(
         r"interven|active in the foreign exchange market|minimum exchange rate"
         r"|exchange rate floor|(?:selling|buying|sales of|purchases of) foreign currency"
+        r"|foreign currency (?:sales|purchases)"
         r"|foreign exchange (?:purchases|sales|swap)|Comisi[oó]n de Cambios"
         r"|Foreign Exchange Commission|cobertura cambiaria|subastas? de d[oó]lares"
         r"|dollar auctions?",
         re.IGNORECASE,
     ),
 }
+# Outside the decision statement an instrument is named all the time; an announcement word is
+# required as well.
+ANNOUNCE = re.compile(
+    r"\b(?:decided|decides|decision|today|announc\w*|agreed|voted|introduc\w*|launch\w*"
+    r"|no longer|rather than"
+    r"|will (?:purchase|conduct|begin|start|increase|reduce|end|discontinue|extend|expand|buy"
+    r"|sell|cease|commence|slow|continue)|would (?:now|also) (?:be|consider))\b",
+    re.IGNORECASE,
+)
 
 
-def candidates(sentences: dict[str, list[str]], meetings: pd.DataFrame) -> pd.DataFrame:
-    """Rule-pass proposals: one row per (meeting, field, sentence).
+def candidates(statements: dict[str, list[str]], meetings: pd.DataFrame) -> pd.DataFrame:
+    """Rule-pass proposals from the decision statements: (meeting, field, sentence) rows.
 
     A sentence is proposed for a field when it matches the field's keywords and does not occur
     verbatim in the previous statement of the same bank (the first statement of a bank has no
@@ -799,7 +985,7 @@ def candidates(sentences: dict[str, list[str]], meetings: pd.DataFrame) -> pd.Da
     for _, group in meetings.sort_values("announcement_date").groupby("bank", sort=False):
         previous: set[str] = set()
         for mid in group.meeting_id:
-            current = sentences.get(mid)
+            current = statements.get(mid)
             if current is None:
                 continue
             for sent in dict.fromkeys(current):
@@ -810,10 +996,49 @@ def candidates(sentences: dict[str, list[str]], meetings: pd.DataFrame) -> pd.Da
     return pd.DataFrame(rows, columns=["meeting_id", "field", "sentence"])
 
 
-def review_counts(cand: pd.DataFrame, events: tuple[Event, ...] = EVENTS) -> dict[str, int]:
-    """How the curated table relates to the rule pass, at (meeting, field) level."""
+def wide_candidates(sentences: pd.DataFrame, meetings: pd.DataFrame) -> pd.DataFrame:
+    """Rule-pass proposals from the rest of each meeting's text: (meeting, field, source,
+    sentence) rows.
+
+    A sentence outside the canonical decision statement is proposed when it matches a field's
+    keywords and ``ANNOUNCE``, is not in the meeting's own statement (already covered by
+    ``candidates``) and is not in any text of the same bank's previous meeting.
+    """
+    by_meeting: dict[str, list[tuple[str, str]]] = {}
+    for mid, source, sent in zip(
+        sentences.meeting_id, sentences.source, sentences.sentence, strict=True
+    ):
+        by_meeting.setdefault(mid, []).append((source, sent))
+    rows: list[tuple[str, str, str, str]] = []
+    for _, group in meetings.sort_values("announcement_date").groupby("bank", sort=False):
+        previous: set[str] = set()
+        for mid in group.meeting_id:
+            current = by_meeting.get(mid)
+            if current is None:
+                continue
+            own = {sent for source, sent in current if source == CANONICAL}
+            seen: set[str] = set()
+            for source, sent in current:
+                if source == CANONICAL or sent in own or sent in previous or sent in seen:
+                    continue
+                seen.add(sent)
+                if _SKIP.search(sent) or not ANNOUNCE.search(sent):
+                    continue
+                rows += [(mid, f, source, sent) for f, pat in RULES.items() if pat.search(sent)]
+            previous = {sent for _, sent in current}
+    return pd.DataFrame(rows, columns=["meeting_id", "field", "source", "sentence"])
+
+
+def review_counts(cand: pd.DataFrame, events: tuple[Event, ...]) -> dict[str, int]:
+    """How a set of curated events relates to a rule pass, at (meeting, field) level.
+
+    Pass the events that belong to the pass: those quoting the decision statement for
+    ``candidates``, the others for ``wide_candidates``. ``other_event`` counts proposals for a
+    meeting and field that already has an event from the other pass.
+    """
     proposed = set(zip(cand.meeting_id, cand.field, strict=True))
     curated = {(e.meeting_id, e.field) for e in events}
+    elsewhere = {(e.meeting_id, e.field) for e in EVENTS} - curated
     by_key = cand.groupby(["meeting_id", "field"]).sentence.agg(" ".join).to_dict()
     quoted = sum(
         1 for e in events if e.quote and e.quote in by_key.get((e.meeting_id, e.field), "")
@@ -822,7 +1047,8 @@ def review_counts(cand: pd.DataFrame, events: tuple[Event, ...] = EVENTS) -> dic
         "candidate_sentences": len(cand),
         "candidate_meeting_fields": len(proposed),
         "accepted": len(proposed & curated),
-        "rejected": len(proposed - curated),
+        "other_event": len((proposed - curated) & elsewhere),
+        "rejected": len(proposed - curated - elsewhere),
         "curated_not_proposed": len(curated - proposed),
         "curated_quote_in_a_candidate_sentence": quoted,
     }
@@ -831,10 +1057,35 @@ def review_counts(cand: pd.DataFrame, events: tuple[Event, ...] = EVENTS) -> dic
 # -- checks and output ------------------------------------------------------------------------
 
 
-def check(
-    events: tuple[Event, ...], sentences: dict[str, list[str]], meeting_ids: set[str]
-) -> list[str]:
+def _texts(sentences: pd.DataFrame) -> dict[str, dict[str, str]]:
+    """meeting -> source -> its sentences joined by a space."""
+    out: dict[str, dict[str, str]] = {}
+    grouped = sentences.groupby(["meeting_id", "source"], sort=False).sentence.agg(" ".join)
+    for (mid, source), text in grouped.items():
+        out.setdefault(mid, {})[source] = text
+    return out
+
+
+def locate(event: Event, texts: dict[str, dict[str, str]]) -> str | None:
+    """Where the event's quote is: ``CANONICAL``, the event's ``evidence``, or None.
+
+    The decision statement is tried first, so an entry keeps passing if the document it names
+    is later made canonical.
+    """
+    found = texts.get(event.meeting_id, {})
+    quote = _norm(event.quote)
+    if not quote:
+        return None
+    if quote in found.get(CANONICAL, ""):
+        return CANONICAL
+    if event.evidence and quote in found.get(event.evidence, ""):
+        return event.evidence
+    return None
+
+
+def check(events: tuple[Event, ...], sentences: pd.DataFrame, meeting_ids: set[str]) -> list[str]:
     """Problems with the curated table; the builder writes nothing if there are any."""
+    texts = _texts(sentences)
     problems: list[str] = []
     seen: set[tuple[str, str]] = set()
     for e in events:
@@ -848,40 +1099,47 @@ def check(
         if e.meeting_id not in meeting_ids:
             problems.append(f"{where}: no such meeting")
             continue
-        text = sentences.get(e.meeting_id)
+        has_text = e.meeting_id in texts
         if e.source == "manual":
-            if text is not None:
-                problems.append(f"{where}: manual entry, but the statement text is in the corpus")
+            if has_text:
+                problems.append(f"{where}: manual entry, but the meeting has text in the corpus")
             if not e.note:
                 problems.append(f"{where}: manual entry needs a note saying where it comes from")
-        elif text is None:
-            problems.append(f"{where}: no statement text in the corpus to check the quote")
-        elif not e.quote or _norm(e.quote) not in " ".join(text):
-            problems.append(f"{where}: quote not found in the statement: {e.quote!r}")
+        elif not has_text:
+            problems.append(f"{where}: no text in the corpus to check the quote")
+        elif locate(e, texts) is None:
+            place = e.evidence or "the decision statement"
+            problems.append(f"{where}: quote not found in {place}: {e.quote!r}")
     return problems
 
 
 def apply(
-    decisions: pd.DataFrame,
-    sentences: dict[str, list[str]],
-    events: tuple[Event, ...] = EVENTS,
+    decisions: pd.DataFrame, sentences: pd.DataFrame, events: tuple[Event, ...] = EVENTS
 ) -> tuple[pd.DataFrame, list[str]]:
-    """Add the three fields, the flag and the note to ``decisions`` (other columns untouched).
+    """Add the three fields, the flag, the note and the source to ``decisions``.
 
-    The flag is False for every meeting without an event, including those whose statement text
-    is missing from the corpus (nothing was checked for them).
+    Other columns are untouched. The flag is False for every meeting without an event,
+    including those with no text in the corpus (nothing was checked for them). The source of
+    a meeting lists where its quotes were found (``CANONICAL`` or ``doc_subtype/doc_role``).
     """
     problems = check(events, sentences, set(decisions.meeting_id))
+    texts = _texts(sentences)
     out = decisions.copy()
     for f in FIELDS:
         values = {e.meeting_id: e.value for e in events if e.field == f}
         out[f] = pd.array([values.get(m) for m in out.meeting_id], dtype="str")
     notes: dict[str, list[str]] = {}
+    sources: dict[str, list[str]] = {}
     for e in events:
-        text = e.note if e.source == "statement" else f"{e.note} [manual, no statement text]"
+        manual = e.source == "manual"
+        text = f"{e.note} [manual, no text in the corpus]" if manual else e.note
         if text:
             notes.setdefault(e.meeting_id, []).append(f"{e.field.removesuffix('_change')}: {text}")
+        found = "manual" if manual else locate(e, texts) or "not found"
+        if found not in sources.setdefault(e.meeting_id, []):
+            sources[e.meeting_id].append(found)
     out[NOTE] = pd.array([" | ".join(notes.get(m, [])) or None for m in out.meeting_id], "str")
+    out[SOURCE] = pd.array([" | ".join(sources.get(m, [])) or None for m in out.meeting_id], "str")
     out[FLAG] = pd.array(out[list(FIELDS)].notna().any(axis=1).tolist(), dtype="boolean")
     return out, problems
 

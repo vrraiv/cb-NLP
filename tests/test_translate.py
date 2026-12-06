@@ -187,7 +187,7 @@ def test_english_text(tmp_path):
     seg = _segments()
     out = tmp_path / "t.parquet"
     table = tr.translate_segments(tr.select(seg), FakeTranslator(), out, log=lambda _: None)
-    en = tr.english_text(seg, table)
+    en = tr.english_text(seg, table).drop(columns="text_en_raw")
 
     assert en["segment_id"].tolist() == seg["segment_id"].tolist()
     by_id = en.set_index("segment_id")

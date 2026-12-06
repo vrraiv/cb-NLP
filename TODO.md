@@ -9,9 +9,9 @@ your input or your work, **[later]** not needed for version 1.
 ## Where things stand (2026-12-06)
 
 - **Waiting on you:** hand labels on the sample (track B, step 2); the choice between a local
-  zero-shot model and Claude-labelled data (track B, step 3); confirmation on the Banco de México chart titles (track A step 5).
-- **In progress:** the translation glossary fix (track A step 3); other-instrument quotes from
-  any text of the meeting (track C step 1).
+  zero-shot model and Claude-labelled data (track B, step 3); an Ollama model for the translation
+  check (track A step 3).
+- **In progress:** nothing.
 - **Blocked:** the API labelling run and everything after it in track B.
 
 ## Track A: corpus and sentence table
@@ -20,17 +20,16 @@ your input or your work, **[later]** not needed for version 1.
    the June 2020 press briefing transcript are ingested.
 2. [x] **Bank of Canada information note**, Bank of England "Notes to Editors", and name lines
    in Banco de México minutes are no longer counted as prose. Sentence table rebuilt.
-3. [ ] **[next] Banco de México translation.** All 45,919 Spanish sentences are translated
-   (NLLB-200, 600M). Numbers are preserved in 99%, but key terms are not Banco de México's:
-   "subyacente" is "underlying" (not "core"), "holgura" is "slack" in 3%, "brecha del
-   producto" is "product gap". Next: a glossary fix, then compare with Banco de México's own
-   English on the documents that exist in both languages, and check a sample with a local
-   Ollama model.
+3. [ ] **[you] Banco de México translation.** All 45,919 Spanish sentences are translated
+   (NLLB-200, 600M) and a glossary rewrites 16 terms to Banco de México's own English when the
+   text is read ("core", "output gap", "pass-through", "stance"). Not fixed: "holgura" (slack)
+   in 38% of its sentences, "inflación general" in 24%. Left: a check of a sample with a local
+   Ollama model, which needs you to start Ollama and pull a model that fits in 8 GB of GPU
+   memory; and a comparison with Banco de México's own English on the bilingual documents.
 4. [x] **Bank of England special meeting of 2020-03-10.** The joint release is the canonical
    decision text; the special minutes are deliberation only.
-5. [ ] **[you] Banco de México chart and table titles.** They are dropped at ingest. A sample
-   of 286 titles from 12 minutes shows plain variable labels and units, no assessments, so
-   the recommendation is to leave them out. Confirm.
+5. [x] **Banco de México chart and table titles.** Left out: a sample of 286 titles from 12
+   minutes shows plain variable labels and units, no assessments. No re-parse.
 6. [ ] **[next] Banco de México caption remnants and rotated tables.** 355 labelable remnants
    of chart captions in the minutes ("Annual percentage change, s. a."); six English statements
    with a rotated forecast table. Tag them as non-prose in the sentence table.
@@ -79,10 +78,9 @@ your input or your work, **[later]** not needed for version 1.
 
 ## Track C: outcomes and macro data
 
-1. [ ] **[in progress] Other instruments.** `asset_purchase_change`, `ycc_change` and
-   `fx_measure_change` are filled for 84 meetings, each backed by a quote from the canonical
-   decision text. Decision: a quote may come from any text of the same meeting, which adds the
-   ECB purchase programme of 2015 and the RBI's G-SAP of 2021.
+1. [x] **Other instruments.** `asset_purchase_change`, `ycc_change` and `fx_measure_change`
+   are filled for 99 meetings (104 events), each backed by a quote from a text of that
+   meeting; `other_instrument_source` says which text.
 2. [ ] **Latest BoK and RBI decisions.** BIS lags; `bok_20261126` and `rbi_20261204` come from
    the statement and the RBI rates page. Refetch BIS later to replace them.
 3. [ ] **Placeholder role dates.** `watched` for US CPI and euro-area core HICP, and

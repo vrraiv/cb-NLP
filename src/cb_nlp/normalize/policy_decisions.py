@@ -24,9 +24,10 @@ midpoint of the target range (BIS), with the bounds from FRED in ``target_*_afte
 
 Other instruments. ``asset_purchase_change``, ``ycc_change`` and ``fx_measure_change`` are
 "ease", "tighten" or null, from the curated table in ``cb_nlp.normalize.other_instruments``
-(each entry quotes the meeting's decision statement, checked against ``segments.parquet``);
-``other_instrument_change`` is True when any of them is set, and ``other_instrument_note``
-carries what the three values cannot. A bad entry stops the build like a failed reconciliation.
+(each entry quotes text of that meeting, checked against ``segments.parquet``);
+``other_instrument_change`` is True when any of them is set, ``other_instrument_note`` carries
+what the three values cannot, and ``other_instrument_source`` says which text the quote is in.
+A bad entry stops the build like a failed reconciliation.
 """
 
 from __future__ import annotations
@@ -603,7 +604,7 @@ def build(
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, list[Change]], list[str]]:
     """(policy_rates, policy_decisions, unmatched changes by series, problems).
 
-    ``segments`` (``segments.parquet``) supplies the statement text that the other-instrument
+    ``segments`` (``segments.parquet``) supplies the meeting text that the other-instrument
     events are checked against; without it those columns are left null (not assessed).
     """
     main, extra = load_series(root)
@@ -647,7 +648,8 @@ def build(
     for col in other_instruments.COLUMNS:
         dec[col] = pd.array([None] * len(dec), dtype="str")
     if segments is not None:
-        dec, bad = other_instruments.apply(dec, other_instruments.statement_sentences(segments))
+        dec, bad = other_instruments.apply(dec, other_instruments.meeting_sentences(segments))
+        dec = dec.reindex(columns=COLUMNS)
         problems += bad
     order = {mid: i for i, mid in enumerate(meetings.meeting_id)}
     dec = dec.sort_values("meeting_id", key=lambda s: s.map(order), ignore_index=True)
@@ -665,7 +667,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     segments = pd.read_parquet(
         PROCESSED / "segments.parquet",
-        columns=["meeting_id", "doc_id", "doc_role", "canonical", "para_idx", "sent_idx", "text"],
+        columns=[
+            "meeting_id",
+            "doc_id",
+            "doc_subtype",
+            "doc_role",
+            "canonical",
+            "speaker_role",
+            "para_idx",
+            "sent_idx",
+            "text",
+        ],
     )
     rates, dec, unmatched, problems = build(meetings, documents, segments=segments)
     for name, changes in unmatched.items():
@@ -681,11 +693,23 @@ def main(argv: list[str] | None = None) -> int:
     print(dec.groupby("bank").action.value_counts(dropna=False).unstack(fill_value=0))
     chk = cross_check(dec, documents)
     print(chk.groupby("bank")[["level", "direction"]].agg(lambda s: s.value_counts().to_dict()))
-    sentences = other_instruments.statement_sentences(segments)
-    print(other_instruments.coverage(dec))
-    print(other_instruments.review_counts(other_instruments.candidates(sentences, meetings)))
-    no_text = sorted(set(dec.meeting_id) - set(sentences))
-    print(f"{len(no_text)} meetings without statement text (other instruments not assessed)")
+    oi = other_instruments
+    sentences = oi.meeting_sentences(segments)
+    print(oi.coverage(dec))
+    print(dec[oi.SOURCE].str.split(" | ", regex=False).explode().value_counts())
+    own = tuple(e for e in oi.EVENTS if not e.evidence)
+    wide = tuple(e for e in oi.EVENTS if e.evidence)
+    print(
+        "statements:",
+        oi.review_counts(oi.candidates(oi.statement_sentences(sentences), meetings), own),
+    )
+    print("other text:", oi.review_counts(oi.wide_candidates(sentences, meetings), wide))
+    no_text = set(dec.meeting_id) - set(sentences.meeting_id)
+    no_statement = set(dec.meeting_id) - set(oi.statement_sentences(sentences)) - no_text
+    print(
+        f"{len(no_text)} meetings without any text, {len(no_statement)} without a canonical "
+        "decision statement (rule pass on other text only)"
+    )
     print(f"wrote {RATES_OUT.name} ({len(rates)} rows), {DECISIONS_OUT.name} ({len(dec)} rows)")
     return 0
 

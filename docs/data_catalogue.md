@@ -509,7 +509,7 @@ uv run --extra transformers python -m cb_nlp.normalize.translate --all-documents
 | `segment_id`, `doc_id`, `doc_sha256`, `char_start`, `char_end` | As in `segments` |
 | `source_language` | `es` |
 | `text_source` | The Spanish sentence that was translated |
-| `text_en` | The translation |
+| `text_en` | The translation as the model wrote it (the glossary is applied on reading) |
 | `model_name`, `model_revision` | Hugging Face model and the commit hash that was loaded |
 | `translator_version` | Version of the splitting and generation settings |
 | `n_pieces` | More than 1 if the sentence was over 256 tokens and was translated in clauses |
@@ -523,6 +523,18 @@ uv run --extra transformers python -m cb_nlp.normalize.translate --all-documents
 - Later stages read English through `translate.english_text(segments)`: the original for
   English segments, the translation with `translated = True` for translated ones, and a
   missing value (never the Spanish) where there is no translation.
+- **Glossary.** `english_text` rewrites 16 terms to Banco de México's own English
+  (`src/cb_nlp/normalize/glossary.py`): 6,974 of 45,919 sentences change, and the model's
+  output is returned alongside in `text_en_raw`. A term is rewritten only when the Spanish
+  sentence has it and the counts match. Share of sentences with the Spanish term whose English
+  has Banco de México's term, before and after: core 0% to 99%, non-core 0% to 98%, output
+  gap 0% to 99%, pass-through 0% to 92%, easing 13% to 94%, balance of risks 42% to 98%,
+  stance 69% to 98%, headline inflation 0% to 76%, slack 3% to 62%, goods (not
+  "commodities") 34% to 79%, overnight rate 0% to 38%. The rest are renderings too varied to
+  rewrite safely ("holgura" as "gap", "wide", "relaxation").
+- **Memory.** The translator caps PyTorch at the free dedicated GPU memory less 1 GB and
+  halves a batch that does not fit. Without the cap the first run spilled into shared GPU
+  memory (system RAM): 28 GB committed by one process.
 - The documents from 2018-05 exist in both languages, so the translation of their Spanish
   side can be compared with Banco de México's own English.
 
@@ -576,28 +588,38 @@ add up to the move in the series.
 
 **Other instruments.** `asset_purchase_change`, `ycc_change` and `fx_measure_change` are
 `ease`, `tighten` or null (no change announced at that meeting; a programme that continues
-unchanged is null). `other_instrument_change` is True when any of the three is set (84
-meetings), False otherwise. `other_instrument_note` (50 meetings) says what the three values
-cannot. The values come from a curated table of 88 events in
-`src/cb_nlp/normalize/other_instruments.py`; each entry quotes the meeting's decision
-statement, and the builder reads `segments.parquet` (canonical `decision_text`) and refuses
-to write the table if a quote is not found. A keyword rule pass proposed about 400
-meeting-field candidates; 88 were accepted and the rest rejected by hand.
+unchanged is null). `other_instrument_change` is True when any of the three is set (99
+meetings), False otherwise. `other_instrument_note` (63 meetings) says what the three values
+cannot. The values come from a curated table of 104 events in
+`src/cb_nlp/normalize/other_instruments.py`. Each entry carries a verbatim quote, and the
+builder reads `segments.parquet` and refuses to write the table if the quote is not in the text
+of that meeting. The quote may be in the canonical decision statement (89 events) or in
+another document of the same meeting (15 events: minutes, the Governor's statement,
+press-conference text spoken by an official; never a journalist's question).
+`other_instrument_source` says where: `canonical_decision` or `doc_subtype/doc_role`. Two
+keyword rule passes (decision statements; other text) proposed about 940 meeting-field
+candidates; the rest were rejected by hand.
 
 | Bank | Asset purchases | Yield-curve control | FX measures | Any |
 |---|---:|---:|---:|---:|
 | Banxico | 0 | 0 | 0 | 0 |
 | BoC | 9 | 0 | 0 | 9 |
-| BoE | 10 | 0 | 0 | 10 |
-| BoJ | 14 | 8 | 0 | 20 |
+| BoE | 11 | 0 | 0 | 11 |
+| BoJ | 16 | 8 | 0 | 22 |
 | BoK | 0 | 0 | 0 | 0 |
-| ECB | 21 | 0 | 0 | 21 |
-| Fed | 12 | 0 | 0 | 12 |
+| ECB | 23 | 0 | 0 | 23 |
+| Fed | 15 | 0 | 0 | 15 |
 | Norges Bank | 0 | 0 | 0 | 0 |
-| RBA | 7 | 3 | 0 | 8 |
-| RBI | 0 | 0 | 0 | 0 |
-| SNB | 0 | 0 | 4 | 4 |
+| RBA | 7 | 4 | 0 | 8 |
+| RBI | 4 | 0 | 0 | 4 |
+| SNB | 0 | 0 | 7 | 7 |
 
+- **False is not verified absence** for the 53 Bank of Korea meetings before 2020-07 (no
+  decision statement in the corpus) or for Banco de México and Norges Bank, where nothing was
+  found.
+- **Out of scope.** One-off open market auctions for liquidity management and technical
+  adjustments to purchase limits (ECB 2015-09 issue-share limit); a small change to part of a
+  programme is recorded with the note `minor:`.
 - **Direction, not stance.** Tapering is `tighten` although purchases continue; slowing or
   ending run-off is `ease`. Asset purchases cover outright purchases and sales, reinvestment
   and run-off; lending facilities, repo operations and swap lines are not covered.
