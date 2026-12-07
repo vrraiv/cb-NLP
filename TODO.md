@@ -10,7 +10,7 @@ your input or your work, **[later]** not needed for version 1.
 
 - **Waiting on you:** hand labels on the sample (track B, step 2); the choice between a local
   zero-shot model and Claude-labelled data (track B, step 3).
-- **In progress:** nothing.
+- **In progress:** the stance model (track B, step 4).
 - **Blocked:** the API labelling run and everything after it in track B.
 
 ## Track A: corpus and sentence table
@@ -80,7 +80,10 @@ your input or your work, **[later]** not needed for version 1.
    Claude-labelled training data followed by fine-tuning (recommended; needs an Anthropic API
    key in `.env`, about $10 to $32 for 5,000 sentences).
 4. [ ] **[next] Stance model.** Fine-tune on the WCB labels (stance, forward-looking,
-   certainty). Does not depend on the codebook or the hand labels.
+   certainty). Does not depend on the codebook or the hand labels. Harness, n-gram
+   baseline and training script are in `src/cb_nlp/classify/`. Baseline, test macro-F1
+   averaged over the three published splits: stance 0.623, forward-looking 0.830, certainty
+   0.741; leave-one-bank-out stance 0.539.
 5. [ ] **[next] Rules for subject and topic.** Word lists for domestic vs global and the six
    topics, as a baseline and a pre-filter.
 6. [ ] **[next] Labelling prompt.** Turn the codebook into a model prompt and check that it

@@ -99,7 +99,7 @@ details ol { margin: 8px 0 0; padding-left: 20px; font-size: .9rem; color: var(-
     <p class="ctx" id="before"></p>
     <p class="sentence" id="sentence"></p>
     <p class="ctx" id="after"></p>
-    <details class="original" id="original" hidden><summary>Spanish original</summary><p id="original-text"></p></details>
+    <details class="original" id="original" hidden><summary>Translated from Spanish. Show the original</summary><p id="original-text"></p></details>
   </section>
 
   <section class="fields" id="fields">
@@ -151,7 +151,8 @@ details ol { margin: 8px 0 0; padding-left: 20px; font-size: .9rem; color: var(-
       <li>Another central bank's action: global, policy.</li>
       <li>A foreign cause with a domestic effect: both, and the topic is the domestic effect.</li>
       <li>The bank's own exchange rate: domestic, financial. Commodity prices: global, unless about domestic prices (both, inflation).</li>
-      <li>The bank's own policy: none, policy, none, none. Procedure: none, other, none, none.</li>
+      <li>The bank's own policy: none, policy, none, none. Procedure: none, other, none, none.
+        Effect of policy: delete the policy words. If the sentence still says how the variable stands or moves, label the variable; if not, it is own policy.</li>
       <li>A risk sentence still gets subject and topic; direction is none unless it also describes a current state or recent change.</li>
       <li>Fiscal policy on its own: domestic, other.</li>
       <li>History, theory and structural commentary: none, other, none, none.</li>
@@ -262,10 +263,11 @@ details ol { margin: 8px 0 0; padding-left: 20px; font-size: .9rem; color: var(-
     meta.appendChild(document.createTextNode(" · " + it.bank_name + " · " + it.kind + " · " + it.date + (it.heading ? " · " + it.heading : "")));
     var note = $("skip-note");
     note.hidden = !it.skip; note.textContent = it.skip ? "No label needed: " + it.skip : "";
-    $("before").textContent = it.before || "";
+    $("before").textContent = (it.text_en && it.before_en) || it.before || "";
     $("sentence").textContent = it.text_en || it.text;
-    $("after").textContent = it.after || "";
-    $("original").hidden = !it.text_en; $("original-text").textContent = it.text_en ? it.text : "";
+    $("after").textContent = (it.text_en && it.after_en) || it.after || "";
+    $("original").hidden = !it.text_en;
+    $("original-text").textContent = it.text_en ? [it.before, it.text, it.after].filter(Boolean).join(" ") : "";
     FIELDS.forEach(function (f) {
       fillSelect("f-" + f, OPTIONS[f], l[f]);
       $("f-" + f).classList.toggle("empty", !l[f] && !(f === "risk_to"));

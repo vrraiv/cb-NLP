@@ -4,6 +4,13 @@ import pandas as pd
 out_dir = Path(sys.argv[1])
 seg = pd.read_parquet("data/processed/segments.parquet", columns=["segment_id", "labelable", "seg_type", "section", "doc_role"]).set_index("segment_id")
 tr = pd.read_csv("data/labels/hand_sample_v0.2_translations.csv", dtype=str).set_index("item").text_en.to_dict()
+# English for the Spanish neighbours of a Spanish sentence, keyed by (doc_id, Spanish text)
+from cb_nlp.normalize import translate
+full = pd.read_parquet("data/processed/segments.parquet")
+spanish = full[(full.language == "es") & (full.bank == "banxico")]
+spanish = spanish[spanish.doc_id.isin(spanish[spanish.segment_id.isin(pd.read_csv("data/labels/hand_sample_v0.2.csv", dtype=str).segment_id)].doc_id)]
+en = translate.english_text(spanish)
+context_en = {(d, t): e for d, t, e in zip(spanish.doc_id, spanish.text, en.text_en) if isinstance(e, str)}
 BANK = {"fed": "Fed", "ecb": "ECB", "boe": "BoE", "boj": "BoJ", "boc": "BoC", "rba": "RBA", "snb": "SNB", "norges": "Norges Bank", "bok": "BoK", "rbi": "RBI", "banxico": "Banxico"}
 WHY = {"admin": "a closing or administrative line", "footnote": "an endnote", "caption": "a chart source line"}
 items, seeds = [], []
@@ -20,6 +27,8 @@ for name, label in (("hand_sample_v0.2.csv", "Corpus (1 to 99)"), ("hand_sample_
             "kind": r["doc_subtype"].replace("_", " "), "date": date, "heading": r["heading"][:90],
             "before": r["context_before"], "text": r["text"], "after": r["context_after"],
             "text_en": tr.get(r["item"], ""), "skip": skip,
+            "before_en": context_en.get((r["segment_id"].rsplit("_", 2)[0], r["context_before"]), "") if r["item"] in tr else "",
+            "after_en": context_en.get((r["segment_id"].rsplit("_", 2)[0], r["context_after"]), "") if r["item"] in tr else "",
         })
         lab = {k: r[k] for k in ("subject", "topic", "direction", "risk", "risk_to")}
         if any(lab.values()) or r["unsure"] or (r["comment"] and r["comment"] != "spanish"):
@@ -29,4 +38,4 @@ html = (out_dir / "template.html").read_text(encoding="utf-8").replace("__ITEMS_
 (out_dir / "index.html").write_text(html, encoding="utf-8", newline="")
 (out_dir / "seeds.json").write_text(json.dumps(seeds, ensure_ascii=False), encoding="utf-8")
 print(len(items), "items;", sum(bool(i["skip"]) for i in items), "skipped;", len(seeds), "seed labels;", len(html), "bytes")
-print([i["item"] for i in items if i["skip"]], [i["item"] for i in items if i["text_en"]])
+print([i["item"] for i in items if i["skip"]], [(i["item"], bool(i["before_en"]), bool(i["after_en"])) for i in items if i["text_en"]])

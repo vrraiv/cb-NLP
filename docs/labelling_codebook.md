@@ -134,6 +134,17 @@ the segment filters need work.
    clause assesses the effect of policy on the economy is labelled on that variable instead.
    Procedure (who presented, what was reviewed, when the next meeting is) is
    `none` / `other` / `none` / `none`.
+   **Test for the effect of policy** (clarification of 2026-12-07): delete the words about
+   policy and see whether the sentence still says how the variable stands or moves.
+   - If it does, label the variable. "Inflation has declined due to several factors,
+     including previous rate increases" is `domestic` / `inflation` / `weaker`: policy is one
+     cause among others, and causes never set the topic.
+   - If it does not, it is the bank's own policy. "Without today's rate cut, the forecast
+     would have been lower in the medium term" (SNB) and "The stance of monetary policy
+     remains accommodative, thereby supporting further strengthening in labor market
+     conditions" (Fed) are `none` / `policy` / `none` / `none`. Labelled on the variable,
+     the SNB sentence would be `inflation` / `stronger`, a hawkish-side mark on a sentence
+     that explains a cut.
 5. **A risk sentence still gets `subject` and `topic`** for the variable at risk; its
    `direction` is `none` unless the sentence also describes a current state or recent change of
    that same variable ("continue to weigh on the outlook", "the moderation recently recorded").
@@ -207,6 +218,11 @@ Confirmed on 2026-12-06. Each is a judgement call where a different choice was d
   from a journalist's question.
 - Topic tie-break: `policy` moved to the end, `labour` after `financial`.
 - Reviewed by a second model (Gemini) on 2026-12-06.
+
+## Clarifications within 0.2
+
+- 2026-12-07: the test for the effect of policy under rule 4. It changes no label of the
+  worked examples.
 
 ## Label records
 
