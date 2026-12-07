@@ -187,7 +187,7 @@ def test_english_text(tmp_path):
     seg = _segments()
     out = tmp_path / "t.parquet"
     table = tr.translate_segments(tr.select(seg), FakeTranslator(), out, log=lambda _: None)
-    en = tr.english_text(seg, table).drop(columns="text_en_raw")
+    en = tr.english_text(seg, table)[["segment_id", "text_en", "translated"]]
 
     assert en["segment_id"].tolist() == seg["segment_id"].tolist()
     by_id = en.set_index("segment_id")
@@ -207,13 +207,68 @@ def test_english_text(tmp_path):
     stale.loc[0, "text"] = "Otra frase."
     assert pd.isna(tr.english_text(stale, table)["text_en"].iloc[0])
 
-    # Two models in the file: the caller has to choose.
+    # Two models that `prefer` does not rank: the caller has to choose.
+    first = table["model_name"].iloc[0]
     table = tr.translate_segments(
         tr.select(seg), FakeTranslator(name="other/model"), out, log=lambda _: None
     )
     with pytest.raises(ValueError):
         tr.english_text(seg, table)
     assert tr.english_text(seg, table, model_name="other/model")["translated"].sum() == 3
+    ranked = tr.english_text(seg, table, prefer=["other/model", first])
+    assert set(ranked["model_name"].dropna()) == {"other/model"}
+
+
+def _one(model, english, truncated=False):
+    return {
+        "segment_id": "a", "text_source": "La inflación subió.", "text_en": english,
+        "model_name": model, "model_revision": "r", "translator_version": "1",
+        "output_truncated": truncated,
+    }  # fmt: skip
+
+
+def test_english_text_falls_back_to_the_next_model():
+    seg = pd.DataFrame(
+        {
+            "segment_id": ["a", "b"],
+            "language": ["es", "es"],
+            "text": ["La inflación subió.", "El crecimiento fue débil."],
+        }
+    )
+    second = {**_one("m2", "Growth was weak."), "segment_id": "b",
+              "text_source": "El crecimiento fue débil."}  # fmt: skip
+    table = pd.DataFrame([_one("m1", "Inflation rose."), _one("m2", "Inflation went up."), second])
+    out = tr.english_text(seg, table, prefer=["m1", "m2"])
+    assert out["model_name"].tolist() == ["m1", "m2"]  # m1 has no translation of b
+    assert out["text_en"].tolist() == ["Inflation rose.", "Growth was weak."]
+    assert tr.english_text(seg, table, prefer=["m2", "m1"])["model_name"].tolist() == ["m2", "m2"]
+
+
+def test_suspect_translations_are_skipped():
+    es = "La inflación subió."
+    assert tr.suspect(es, "Inflation rose.") == ""
+    assert tr.suspect(es, "Inflation rose.", truncated=True)
+    assert tr.suspect(es, "The Commission shall adopt implementing acts.")
+    assert tr.suspect(es, "Inflation rose and rose and rose again this year, they said.")
+    loop = "the weighted average of " * 5
+    assert tr.suspect("x" * 200, loop) == "repetition loop"
+    assert tr.suspect("La Comisión Europea publicó su informe.", "The Commission notes it.") == ""
+
+    seg = pd.DataFrame({"segment_id": ["a"], "language": ["es"], "text": [es]})
+    bad = _one("m1", "The Commission shall adopt implementing acts.")
+    out = tr.english_text(
+        seg, pd.DataFrame([bad, _one("m2", "Inflation rose.")]), prefer=["m1", "m2"]
+    )
+    assert out.loc[0, ["text_en", "model_name", "suspect"]].tolist() == [
+        "Inflation rose.",
+        "m2",
+        "",
+    ]
+    only = tr.english_text(seg, pd.DataFrame([bad]), prefer=["m1"])
+    assert pd.isna(only.loc[0, "text_en"]) and not only.loc[0, "translated"]
+    assert only.loc[0, "suspect"].startswith("much longer")
+    kept = tr.english_text(seg, pd.DataFrame([bad]), prefer=["m1"], skip_suspect=False)
+    assert kept.loc[0, "translated"]
 
 
 def _sha(path):

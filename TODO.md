@@ -9,8 +9,7 @@ your input or your work, **[later]** not needed for version 1.
 ## Where things stand (2026-12-06)
 
 - **Waiting on you:** hand labels on the sample (track B, step 2); the choice between a local
-  zero-shot model and Claude-labelled data (track B, step 3); an Ollama model for the translation
-  check (track A step 3).
+  zero-shot model and Claude-labelled data (track B, step 3).
 - **In progress:** nothing.
 - **Blocked:** the API labelling run and everything after it in track B.
 
@@ -20,12 +19,13 @@ your input or your work, **[later]** not needed for version 1.
    the June 2020 press briefing transcript are ingested.
 2. [x] **Bank of Canada information note**, Bank of England "Notes to Editors", and name lines
    in Banco de México minutes are no longer counted as prose. Sentence table rebuilt.
-3. [ ] **[you] Banco de México translation.** All 45,919 Spanish sentences are translated
-   (NLLB-200, 600M) and a glossary rewrites 16 terms to Banco de México's own English when the
-   text is read ("core", "output gap", "pass-through", "stance"). Not fixed: "holgura" (slack)
-   in 38% of its sentences, "inflación general" in 24%. Left: a check of a sample with a local
-   Ollama model, which needs you to start Ollama and pull a model that fits in 8 GB of GPU
-   memory; and a comparison with Banco de México's own English on the bilingual documents.
+3. [x] **Banco de México translation.** All 45,919 Spanish sentences are translated with
+   NLLB-200 (600M); the 8,923 canonical, labelable sentences are also translated with Hy-MT2
+   (7B, through Ollama), which keeps Banco de México's terms and is the one read for those
+   sentences. `english_text` falls back to NLLB elsewhere and skips 22 NLLB translations with
+   invented or cut text. Comparison and error counts: "Comparison of the two models" in
+   `docs/data_catalogue.md`. Known Hy-MT2 faults left: 3 sentences with "peso" as "weight",
+   1 wrong number, 1 invented name.
 4. [x] **Bank of England special meeting of 2020-03-10.** The joint release is the canonical
    decision text; the special minutes are deliberation only.
 5. [x] **Banco de México chart and table titles.** Left out: a sample of 286 titles from 12
@@ -56,8 +56,9 @@ your input or your work, **[later]** not needed for version 1.
    - `hand_sample_v0.2_speeches_outlook.csv`: 22 sentences from speeches about the outlook and
      monetary policy.
 
-   6 sentences are Spanish (Banxico before 2018-05). Label them from the translation once
-   track A step 3 is done; the model will see the translation.
+   6 sentences are Spanish (Banxico before 2018-05). Label them from the translation in
+   `hand_sample_v0.2_translations.csv` (items 5, 18, 23, 42, 83, 95); the model will see
+   the translation.
 3. [ ] **[you] How to build the three unlabelled signals.** Decided: the signals include
    direction. That rules out rules alone. Still to choose: a local zero-shot model, or
    Claude-labelled training data followed by fine-tuning (recommended; needs an Anthropic API

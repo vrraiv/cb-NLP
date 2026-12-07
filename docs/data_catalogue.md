@@ -493,15 +493,20 @@ Known limits of this version:
 
 ### `segments_translated` (one row per translated segment and model)
 
-English machine translations of Spanish segments (`src/cb_nlp/normalize/translate.py`), made
-locally with `facebook/nllb-200-distilled-600M` (licence CC-BY-NC-4.0, non-commercial) at a
-pinned revision. `segments` and `documents` are never changed: the Spanish stays in
-`segments.text`.
+English machine translations of Spanish segments, made locally by two models. `segments` and
+`documents` are never changed: the Spanish stays in `segments.text`.
+
+| Model | Rows | Covers | Code |
+|---|---:|---|---|
+| `facebook/nllb-200-distilled-600M` (CC-BY-NC-4.0, non-commercial), pinned revision | 45,919 | all Spanish prose | `src/cb_nlp/normalize/translate.py` |
+| `hf.co/tencent/Hy-MT2-7B-GGUF:Q4_K_M` (Apache-2.0), through Ollama | 8,923 | canonical, labelable sentences (version 1) | `src/cb_nlp/normalize/translate_ollama.py` |
 
 ```bash
 uv sync --extra transformers                             # PyTorch (GPU build) and transformers
 uv run --extra transformers python -m cb_nlp.normalize.translate --dry-run          # counts only
 uv run --extra transformers python -m cb_nlp.normalize.translate --all-documents    # all Spanish prose
+uv run python -m cb_nlp.normalize.translate_ollama --dry-run     # Hy-MT2; Ollama must be running
+uv run python -m cb_nlp.normalize.translate_ollama               # canonical, labelable sentences
 ```
 
 | Column | Meaning |
@@ -510,7 +515,7 @@ uv run --extra transformers python -m cb_nlp.normalize.translate --all-documents
 | `source_language` | `es` |
 | `text_source` | The Spanish sentence that was translated |
 | `text_en` | The translation as the model wrote it (the glossary is applied on reading) |
-| `model_name`, `model_revision` | Hugging Face model and the commit hash that was loaded |
+| `model_name`, `model_revision` | Hugging Face model and commit hash, or Ollama model name and digest |
 | `translator_version` | Version of the splitting and generation settings |
 | `n_pieces` | More than 1 if the sentence was over 256 tokens and was translated in clauses |
 | `output_truncated` | True if the output reached the length cap (should be 0) |
@@ -521,10 +526,52 @@ uv run --extra transformers python -m cb_nlp.normalize.translate --all-documents
   and version and its source text is unchanged.
 - The model is read from the local cache only; `--allow-download` is needed to fetch it.
 - Later stages read English through `translate.english_text(segments)`: the original for
-  English segments, the translation with `translated = True` for translated ones, and a
-  missing value (never the Spanish) where there is no translation.
+  English segments, a translation with `translated = True` for translated ones, and a
+  missing value (never the Spanish) where there is no usable translation. Columns: `text_en`,
+  `translated`, `text_en_raw` (the model's output), `model_name`, `suspect`.
+- **Which model.** For each segment `english_text` takes the first model in
+  `translate.PREFERRED_MODELS` that has a usable translation: Hy-MT2, then NLLB. Result on the
+  current tables: 8,923 segments from Hy-MT2 (every canonical, labelable sentence), 36,980
+  from NLLB, 16 with no usable translation.
+- **Suspect translations.** `translate.suspect` rejects a translation that was cut at the
+  length cap, is more than 1.5 times as long as the Spanish, uses EU legal wording where the
+  Spanish has none ("The Commission shall adopt implementing acts"), or repeats four words four
+  times. NLLB: 22 of 45,919 (12 too long, 8 EU wording, 2 cut). Hy-MT2: 0 of 8,923. The 16
+  rejected segments that no other model covers are all in non-canonical documents.
+- **Hy-MT2 run.** One request per sentence, context 2,048 tokens, the model card's sampling
+  settings with a fixed seed. The prompt lists Banco de México's English for the terms that
+  occur in the sentence (`translate_ollama.TERMS`, 21 entries), so the glossary changes only 4
+  of its 8,923 sentences. The seed does not make the run repeatable: 14 of 153 Spanish
+  sentences that occur more than once got two different translations. The client unloads the
+  model every 64 requests because Ollama's prompt cache otherwise grows to 8 GB of RAM, and
+  it talks to `127.0.0.1`, not `localhost`, which costs 2 seconds per request on Windows.
+- **Comparison of the two models** on the 8,923 sentences both translated (2026-12-06; read
+  by Claude, not by a person). Counts over all sentences:
+
+  | Check | NLLB + glossary | Hy-MT2 |
+  |---|---:|---:|
+  | "holgura" (278 sentences) not rendered as "slack" | 109 | 0 |
+  | "peso" the currency rendered as "weight" (185 sentences) | 32 | 3 |
+  | "primera quincena" rendered as "15 months" or "quarter" (86 sentences) | 42 | 0 |
+  | Risk-list items ("Al alza, que ...", 126 sentences) with the direction lost or garbled | 12 | 0 |
+  | Invented text or EU legal wording | 5 | 0 |
+  | Repetition loop | 1 | 0 |
+  | Wrong number | 0 | 1 (202 thousand as 220,000) |
+  | Invented name ("Uno" as "The IMF") | 0 | 1 |
+
+  A stratified random sample of 140 sentences (strata by how much the two translations
+  differ; 40, 40 and 60 sentences) was read against the Spanish. Errors that would change a
+  codebook label: NLLB 4, Hy-MT2 1, which is 0.5% of sentences for each after weighting (95%
+  interval 0.4% to 4.0% and 0.2% to 4.1%). Any error of meaning, including ones that leave
+  the label unchanged: NLLB 11% (6% to 18%), Hy-MT2 8% (4% to 15%). The sample cannot
+  separate the models; the counts above can. Two Hy-MT2 faults came from the prompt and were
+  fixed by re-translating 290 sentences: "postura fiscal" and "postura ... en materia
+  comercial" had come out as "monetary policy stance" (7 sentences), and "Al alza, que ..."
+  as "Rising prices could lead to ..." (upside kept in 57 of 101 sentences before, 101 after).
+  The counts and rates above describe the table after that fix. Hy-MT2 also writes
+  "headline inflation" for a plain "la inflación" in 10 sentences, which is harmless.
 - **Glossary.** `english_text` rewrites 16 terms to Banco de México's own English
-  (`src/cb_nlp/normalize/glossary.py`): 6,974 of 45,919 sentences change, and the model's
+  (`src/cb_nlp/normalize/glossary.py`): 6,974 of the 45,919 NLLB sentences change, and the model's
   output is returned alongside in `text_en_raw`. A term is rewritten only when the Spanish
   sentence has it and the counts match. Share of sentences with the Spanish term whose English
   has Banco de México's term, before and after: core 0% to 99%, non-core 0% to 98%, output
@@ -535,8 +582,9 @@ uv run --extra transformers python -m cb_nlp.normalize.translate --all-documents
 - **Memory.** The translator caps PyTorch at the free dedicated GPU memory less 1 GB and
   halves a batch that does not fit. Without the cap the first run spilled into shared GPU
   memory (system RAM): 28 GB committed by one process.
-- The documents from 2018-05 exist in both languages, so the translation of their Spanish
-  side can be compared with Banco de México's own English.
+- Against Banco de México's own English on 500 sentences of the bilingual documents (from
+  2018-05), character n-gram F-score: NLLB 0.719, NLLB with glossary 0.727, Hy-MT2 0.715;
+  numbers equal to the reference in 96.8%, 96.8% and 97.0%. A tie on wording.
 
 ### `policy_decisions` (1,034 rows, one per meeting) and `policy_rates` (54,162 daily rows)
 

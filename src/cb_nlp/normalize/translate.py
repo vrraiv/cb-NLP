@@ -48,6 +48,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Protocol
 
+import numpy as np
 import pandas as pd
 
 from cb_nlp.normalize import glossary
@@ -57,6 +58,11 @@ TRANSLATOR_VERSION = "1"  # bump when splitting, joining or generation settings 
 SOURCE_LANGUAGE = "es"
 # NLLB-200 distilled, 600M parameters (Meta). Licence CC-BY-NC-4.0: non-commercial use only.
 DEFAULT_MODEL = "facebook/nllb-200-distilled-600M"
+# Order in which english_text() picks a translation when several models have one. Hy-MT2
+# (through Ollama, see translate_ollama) covers the canonical, labelable sentences only.
+PREFERRED_MODELS = ("hf.co/tencent/Hy-MT2-7B-GGUF:Q4_K_M", DEFAULT_MODEL)
+SUSPECT_VERSION = "1"  # bump when suspect() changes
+SUSPECT_RATIO = 1.5  # English characters per Spanish character; the median is 0.9
 DEFAULT_REVISION: str | None = "f8d333a098d19b4fd9a8b18f94170487ad3f821d"
 # Language tags of multilingual models (NLLB); ignored by single-pair models such as MarianMT.
 SOURCE_TAG, TARGET_TAG = "spa_Latn", "eng_Latn"
@@ -412,6 +418,46 @@ def translate_segments(
     return table
 
 
+_INVENTED = re.compile(
+    r"Union industry|\bGOC\b|Commission (?:shall|considers|notes)|Member States?\b"
+    r"|implementing acts?|delegated acts?|Official Journal|this (?:Regulation|Directive)\b"
+    r"|anti-dumping|dumped imports|exporting producers?|Regulation \((?:EC|EU)",
+    flags=re.IGNORECASE,
+)
+_INVENTED_BASIS = re.compile(
+    r"Comisi[oó]n Europea|(?:Estados?|pa[ií]ses) miembros?|Uni[oó]n Europea|Diario Oficial|antidumping",
+    flags=re.IGNORECASE,
+)
+
+
+def _loops(text: str) -> bool:
+    words = text.lower().split()
+    counts: dict[tuple[str, ...], int] = {}
+    for i in range(len(words) - 3):
+        gram = tuple(words[i : i + 4])
+        counts[gram] = counts.get(gram, 0) + 1
+    return max(counts.values(), default=0) >= 4
+
+
+def suspect(spanish: str, english: str, truncated: bool = False) -> str:
+    """Why a translation should not be used, or ``""``. Bump ``SUSPECT_VERSION`` on a change.
+
+    These are the failures seen in the two runs that no wording fix can repair: the output
+    stopped at the length cap; it is more than 1.5 times as long as the Spanish (invented
+    text); it has the vocabulary of EU legal acts, which the model falls back on, where the
+    Spanish has none; or it repeats four words four times where the Spanish does not.
+    """
+    if truncated:
+        return "cut at the length cap"
+    if len(english) > SUSPECT_RATIO * len(spanish):
+        return "much longer than the source"
+    if _INVENTED.search(english) and not _INVENTED_BASIS.search(spanish):
+        return "EU legal wording with no basis in the source"
+    if _loops(english) and not _loops(spanish):
+        return "repetition loop"
+    return ""
+
+
 def english_text(
     segments: pd.DataFrame,
     translations: pd.DataFrame | None = None,
@@ -419,19 +465,31 @@ def english_text(
     model_name: str | None = None,
     model_revision: str | None = None,
     translator_version: str | None = None,
+    prefer: Sequence[str] = PREFERRED_MODELS,
     use_glossary: bool = True,
+    skip_suspect: bool = True,
 ) -> pd.DataFrame:
     """English text for every row of ``segments``, in the same order.
 
-    Columns: ``segment_id``, ``text_en``, ``translated``, ``text_en_raw``. A translation has
-    Banco de México's terms applied (:mod:`cb_nlp.normalize.glossary`) unless ``use_glossary``
-    is False; ``text_en_raw`` is the model's output, missing for English segments. English segments return their own
-    text with ``translated`` False. Other segments return the translation with ``translated``
-    True, or a missing ``text_en`` with ``translated`` False when there is none (or when the
-    segment's text has changed since it was translated); the Spanish is never returned.
+    Columns: ``segment_id``, ``text_en``, ``translated``, ``text_en_raw``, ``model_name``,
+    ``suspect``. English segments return their own text with ``translated`` False. Other
+    segments return a translation with ``translated`` True and the model that made it, or a
+    missing ``text_en`` with ``translated`` False when there is none (or when the segment's
+    text has changed since it was translated); the Spanish is never returned.
 
-    ``translations`` defaults to the file on disk. If it holds more than one model, revision or
-    version, say which with the keyword arguments; an ambiguous table raises.
+    Several models may have translated a segment. The first model in ``prefer`` that has a
+    usable translation of the segment wins, so a model that covers only part of the corpus
+    falls back to the next one. A translation that :func:`suspect` rejects is not usable
+    (unless ``skip_suspect`` is False); if every translation of a segment is rejected,
+    ``text_en`` is missing and ``suspect`` gives the reason for the preferred one.
+
+    A translation has Banco de México's terms applied (:mod:`cb_nlp.normalize.glossary`)
+    unless ``use_glossary`` is False; ``text_en_raw`` is the model's output, missing for
+    English segments.
+
+    ``translations`` defaults to the file on disk. The keyword arguments narrow it to one
+    model, revision or version. It is an error if a model has more than one revision or
+    version left, or if more than one model is left that ``prefer`` does not rank.
     """
     if translations is None:
         translations = read_translations()
@@ -441,30 +499,54 @@ def english_text(
         if value is not None:
             translations = translations[translations[col] == value]
     runs = translations[KEY].drop_duplicates()
-    if len(runs) > 1:
+    names = list(dict.fromkeys(runs["model_name"]))
+    unranked = [n for n in names if n not in prefer]
+    if runs["model_name"].duplicated().any() or len(unranked) > 1:
         raise ValueError(f"several translations to choose from:\n{runs.to_string(index=False)}")
+    order = [n for n in prefer if n in names] + unranked
 
     is_en = (segments["language"] == "en").to_numpy()
-    out = pd.DataFrame({"segment_id": segments["segment_id"].to_numpy()})
-    out["text_en"] = segments["text"].where(is_en).to_numpy()
-    out["translated"] = False
-    found = segments[["segment_id", "text"]].merge(
-        translations[["segment_id", "text_source", "text_en"]],
-        on="segment_id",
-        how="left",
-        validate="m:1",
+    spanish = segments["text"].to_numpy(dtype=object)
+    n = len(segments)
+    text_en = segments["text"].where(is_en).to_numpy(dtype=object)
+    raw = np.full(n, None, dtype=object)
+    model = np.full(n, None, dtype=object)
+    reasons = np.full(n, "", dtype=object)
+    translated = np.zeros(n, dtype=bool)
+    for name in order:
+        cols = ["segment_id", "text_source", "text_en"]
+        if "output_truncated" in translations.columns:
+            cols.append("output_truncated")
+        found = segments[["segment_id", "text"]].merge(
+            translations.loc[translations["model_name"] == name, cols],
+            on="segment_id",
+            how="left",
+            validate="m:1",
+        )
+        english = found["text_en"].to_numpy(dtype=object)
+        cut = found.get("output_truncated", pd.Series(False, index=found.index))
+        cut = cut.astype(object).fillna(False).to_numpy(dtype=bool)
+        current = ~is_en & (found["text_source"] == found["text"]).to_numpy(
+            dtype=bool, na_value=False
+        )
+        for i in (current & ~translated).nonzero()[0]:
+            reason = suspect(spanish[i], english[i], cut[i]) if skip_suspect else ""
+            if reason:
+                reasons[i] = reasons[i] or reason
+                continue
+            raw[i] = english[i]
+            text_en[i] = glossary.apply(spanish[i], english[i])[0] if use_glossary else english[i]
+            translated[i], model[i], reasons[i] = True, name, ""
+    return pd.DataFrame(
+        {
+            "segment_id": segments["segment_id"].to_numpy(),
+            "text_en": pd.array(text_en, dtype="str"),
+            "translated": translated,
+            "text_en_raw": pd.array(raw, dtype="str"),
+            "model_name": pd.array(model, dtype="str"),
+            "suspect": pd.array(reasons, dtype="str"),
+        }
     )
-    usable = ~is_en & (found["text_source"] == found["text"]).to_numpy()
-    out.loc[usable, "text_en"] = found["text_en"].to_numpy()[usable]
-    out["translated"] = usable
-    out["text_en_raw"] = out["text_en"].where(usable)
-    if use_glossary and usable.any():
-        spanish = segments["text"].to_numpy()[usable]
-        raw = out.loc[usable, "text_en"]
-        out.loc[usable, "text_en"] = [
-            glossary.apply(s, e)[0] for s, e in zip(spanish, raw, strict=True)
-        ]
-    return out
 
 
 def main(argv: list[str] | None = None, translator: Translator | None = None) -> int:
