@@ -128,35 +128,56 @@ def test_context_and_batch_requests():
     assert requests[0]["params"]["system"][1]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
 
 
-def test_submit_and_collect_with_a_fake_client(tmp_path):
+def test_submit_collect_parts_and_compare_with_a_fake_client(tmp_path):
     class Batches:
         def __init__(self):
-            self.status = "in_progress"
+            self.status, self.created = "in_progress", []
 
         def create(self, requests):
-            self.requests = requests
-            return SimpleNamespace(id="msgbatch_1")
+            self.created.append([r["custom_id"] for r in requests])
+            return SimpleNamespace(id=f"msgbatch_{len(self.created)}")
 
         def retrieve(self, batch_id):
             return SimpleNamespace(processing_status=self.status)
 
         def results(self, batch_id):
-            ok = SimpleNamespace(
-                custom_id="a", result=SimpleNamespace(type="succeeded", message=_message(GOOD))
-            )
-            bad = SimpleNamespace(custom_id="b", result=SimpleNamespace(type="expired"))
-            return [ok, bad]
+            ids = self.created[int(batch_id.split("_")[1]) - 1]
+            out = [
+                SimpleNamespace(
+                    custom_id=i, result=SimpleNamespace(type="succeeded", message=_message(GOOD))
+                )
+                for i in ids
+            ]
+            out[-1] = SimpleNamespace(custom_id=ids[-1], result=SimpleNamespace(type="expired"))
+            return out
 
     batches = Batches()
     client = SimpleNamespace(messages=SimpleNamespace(batches=batches))
     rows = pd.DataFrame(
-        [{"segment_id": s, "bank": "fed", "doc_subtype": "fomc_minutes", "text": "x"} for s in "ab"]
+        [
+            {"segment_id": f"s{i}", "bank": "fed", "doc_subtype": "fomc_minutes", "text": "x"}
+            for i in range(10)
+        ]
     )
-    assert ll.submit(rows, tmp_path, client=client) == "msgbatch_1" and len(batches.requests) == 2
-    assert json.loads((tmp_path / "batch.json").read_text())["n"] == 2
-    assert ll.collect(tmp_path, client=client) is None  # still running
+    run = tmp_path / "run"
+    pilot = ll.take(rows, "first:3")
+    assert ll.submit(pilot, run / "m" / "pilot", client=client) == "msgbatch_1"
+    rest = ll.take(rows, "rest", done=set(pilot["segment_id"]))
+    assert len(rest) == 7 and not rest["segment_id"].isin(pilot["segment_id"]).any()
+    ll.submit(rest, run / "m" / "rest", client=client)
+    assert len(ll.take(rows, "random:4")) == 4 and ll.take(rows, "random:4").equals(
+        ll.take(rows, "random:4")
+    )
+    found, running = ll.model_labels(run, "m", client=client)
+    assert found.empty and running == 2
     batches.status = "ended"
-    found = ll.collect(tmp_path, client=client)
-    assert found.set_index("segment_id").loc["a", "topic"] == "inflation"
-    assert found.set_index("segment_id").loc["b", "error"] == "expired"
-    assert (tmp_path / "labels.parquet").exists()
+    found, running = ll.model_labels(run, "m", client=client)
+    assert running == 0 and len(found) == 10 and found["error"].notna().sum() == 2
+    assert (
+        set(found["part"]) == {"pilot", "rest"}
+        and (run / "m" / "pilot" / "labels.parquet").exists()
+    )
+    other = found.assign(topic=["activity"] + ["inflation"] * 9)
+    table = ll.compare(found, other)
+    assert table.loc["topic", "n"] == 8 and table.loc["topic", "agree"] == 7 / 8
+    assert table.loc["subject", "agree"] == 1.0

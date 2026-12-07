@@ -327,10 +327,26 @@ def batch_requests(rows: pd.DataFrame, *, model: str = MODEL, effort: str = EFFO
             for r in rows.to_dict("records")]  # fmt: skip
 
 
+def take(
+    rows: pd.DataFrame, how: str, done: set[str] = frozenset(), seed: int = SAMPLE_SEED
+) -> pd.DataFrame:
+    """The part of the drawn sample to send: ``first:K`` (in sample order), ``random:K``, or
+    ``rest`` (every row not yet labelled). Rows in ``done`` are never sent again."""
+    pending = rows[~rows["segment_id"].isin(done)]
+    kind, _, k = how.partition(":")
+    if kind == "first":
+        return pending.head(int(k))
+    if kind == "random":
+        return pending.sample(min(int(k), len(pending)), random_state=seed)
+    if kind == "rest":
+        return pending
+    raise ValueError(f"unknown part {how!r}: first:K, random:K or rest")
+
+
 def submit(
-    rows: pd.DataFrame, run: Path, *, model: str = MODEL, effort: str = EFFORT, client=None
+    rows: pd.DataFrame, folder: Path, *, model: str = MODEL, effort: str = EFFORT, client=None
 ) -> str:
-    """Create the batch and write ``run/batch.json`` (its id, model, prompt hash, row count)."""
+    """Create one batch and write ``folder/batch.json`` and the rows it covers."""
     if client is None:
         import anthropic
 
@@ -339,21 +355,23 @@ def submit(
     batch = client.messages.batches.create(
         requests=batch_requests(rows, model=model, effort=effort)
     )
-    run.mkdir(parents=True, exist_ok=True)
-    rows.to_parquet(run / "sample.parquet", index=False)
+    folder.mkdir(parents=True, exist_ok=True)
+    rows.to_parquet(folder / "sample.parquet", index=False)
     meta = {"batch_id": batch.id, "model": model, "effort": effort, "codebook_version": version,
             "prompt": digest, "n": len(rows), "created": time.strftime("%Y-%m-%dT%H:%M:%S")}  # fmt: skip
-    (run / "batch.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
+    (folder / "batch.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
     return batch.id
 
 
-def collect(run: Path, client=None) -> pd.DataFrame | None:
-    """The labels of a finished batch (``run/labels.parquet``), or None while it is running."""
+def collect(folder: Path, client=None) -> pd.DataFrame | None:
+    """The labels of a finished batch (``folder/labels.parquet``), or None while it is running."""
+    if (folder / "labels.parquet").exists():
+        return pd.read_parquet(folder / "labels.parquet")
     if client is None:
         import anthropic
 
         client = anthropic.Anthropic()
-    meta = json.loads((run / "batch.json").read_text(encoding="utf-8"))
+    meta = json.loads((folder / "batch.json").read_text(encoding="utf-8"))
     batch = client.messages.batches.retrieve(meta["batch_id"])
     if batch.processing_status != "ended":
         return None
@@ -367,8 +385,33 @@ def collect(run: Path, client=None) -> pd.DataFrame | None:
     frame = pd.DataFrame(out)
     for key in ("model", "effort", "codebook_version", "prompt"):
         frame[key] = meta[key]
-    frame.to_parquet(run / "labels.parquet", index=False)
+    frame.to_parquet(folder / "labels.parquet", index=False)
     return frame
+
+
+def model_labels(run: Path, model: str, client=None) -> tuple[pd.DataFrame, int]:
+    """Every collected label of ``model`` in ``run`` (all its parts), and how many parts are
+    still running. A part is a folder ``run/<model>/<part>/``."""
+    frames, running = [], 0
+    for folder in sorted((run / model).glob("*/")):
+        if not (folder / "batch.json").exists():
+            continue
+        found = collect(folder, client)
+        if found is None:
+            running += 1
+        else:
+            frames.append(found.assign(part=folder.name))
+    return (pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()), running
+
+
+def compare(a: pd.DataFrame, b: pd.DataFrame) -> pd.DataFrame:
+    """Share of sentences labelled by both on which the two agree, per field and on all five."""
+    ok = lambda f: f[f["error"].isna()] if "error" in f else f
+    both = ok(a).merge(ok(b), on="segment_id", suffixes=("_a", "_b"))
+    same = pd.DataFrame({f: both[f"{f}_a"].fillna("") == both[f"{f}_b"].fillna("") for f in FIELDS})
+    out = same.mean().to_dict()
+    out["all five"] = float(same.all(axis=1).mean())
+    return pd.DataFrame({"agree": out, "n": len(both)})
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -378,38 +421,67 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--labels", type=Path, help="JSON list of hand labels to compare with")
     parser.add_argument("--model", default=MODEL, choices=sorted(PRICES))
     parser.add_argument("--effort", default=EFFORT, choices=("low", "medium", "high"))
-    parser.add_argument("--sample", type=int, help="draw this many sentences for the labelling run")
-    parser.add_argument("--submit", action="store_true", help="send the drawn sample as a batch")
-    parser.add_argument("--collect", action="store_true", help="fetch the results of the batch")
+    parser.add_argument("--draw", type=int, help="draw this many sentences into the run folder")
+    parser.add_argument("--submit", help="send part of the drawn sample: first:K, random:K or rest")
+    parser.add_argument(
+        "--part", default="main", help="name of the part (a folder under the model)"
+    )
+    parser.add_argument(
+        "--collect", action="store_true", help="fetch the finished parts of --model"
+    )
+    parser.add_argument(
+        "--compare", nargs=2, metavar="MODEL", help="agreement of two models in the run"
+    )
     parser.add_argument(
         "--run", type=Path, default=OUT_DIR / "run1", help="folder of the labelling run"
     )
     args = parser.parse_args(argv)
 
     system, version, digest = system_prompt()
-    if args.collect:
-        found = collect(args.run)
-        if found is None:
-            print("the batch is still running")
-            return 0
-        ok = found["error"].isna() if "error" in found else pd.Series(True, index=found.index)
-        print(
-            f"{int(ok.sum()):,} labelled, {int((~ok).sum()):,} failed; cost ${cost(found[ok], args.model, batch=True):.2f}"
-        )
-        return 0
-    if args.sample:
+    if args.draw:
         from cb_nlp.normalize import translate
 
         segments = pd.read_parquet(translate.SEGMENTS)
         held = set(hand_sample()["segment_id"])
-        rows = with_context(training_sample(segments, args.sample, exclude=held), segments)
-        print(f"{len(rows):,} sentences drawn from {rows['doc_id'].nunique():,} documents")
+        rows = with_context(training_sample(segments, args.draw, exclude=held), segments)
+        args.run.mkdir(parents=True, exist_ok=True)
+        rows.to_parquet(args.run / "sample.parquet", index=False)
+        print(
+            f"{len(rows):,} sentences from {rows['doc_id'].nunique():,} documents -> {args.run / 'sample.parquet'}"
+        )
         print(rows.groupby(["bank", "doc_role"]).size().unstack(fill_value=0).to_string())
-        if not args.submit:
-            print("(not sent: add --submit to create the batch)")
+        return 0
+    if args.submit:
+        rows = pd.read_parquet(args.run / "sample.parquet")
+        sent = set()
+        for folder in (args.run / args.model).glob("*/"):
+            if (folder / "sample.parquet").exists():
+                sent |= set(pd.read_parquet(folder / "sample.parquet")["segment_id"])
+        part = take(rows, args.submit, done=sent)
+        if (args.run / args.model / args.part / "batch.json").exists():
+            raise SystemExit(
+                f"part {args.part} of {args.model} exists already; choose another --part"
+            )
+        batch_id = submit(
+            part, args.run / args.model / args.part, model=args.model, effort=args.effort
+        )
+        print(f"batch {batch_id}: {len(part):,} sentences, {args.model}, part {args.part}")
+        return 0
+    if args.collect:
+        found, running = model_labels(args.run, args.model)
+        if found.empty:
+            print(f"nothing collected yet; {running} part(s) running")
             return 0
-        batch_id = submit(rows, args.run, model=args.model, effort=args.effort)
-        print(f"batch {batch_id} created; folder {args.run}")
+        ok = found["error"].isna() if "error" in found else pd.Series(True, index=found.index)
+        cached = found.loc[ok, "cache_read_tokens"].gt(0).mean()
+        print(f"{args.model}: {int(ok.sum()):,} labelled, {int((~ok).sum()):,} failed, {running} part(s) running; "
+              f"codebook read from cache in {cached:.0%} of requests; cost ${cost(found[ok], args.model, batch=True):.2f}")  # fmt: skip
+        print("rule violations:", int(found.loc[ok, "violations"].fillna("").ne("").sum()))
+        return 0
+    if args.compare:
+        a, _ = model_labels(args.run, args.compare[0])
+        b, _ = model_labels(args.run, args.compare[1])
+        print(compare(a, b).round(3).to_string())
         return 0
     rows = hand_sample(args.labels)
     if args.dry_run:

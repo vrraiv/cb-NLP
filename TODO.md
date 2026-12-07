@@ -85,11 +85,17 @@ your input or your work, **[later]** not needed for version 1.
    `data/processed/segment_rules.parquet`. About three in four agree with the hand labels on
    topic (to be confirmed on the labels still to come). Not safe as a filter that drops
    sentences. Details under `segment_rules` in `docs/data_catalogue.md`.
-6. [ ] **[next] Labelling prompt.** The codebook as the system prompt, answers held to the
-   codebook's values by a JSON schema (`src/cb_nlp/classify/llm_label.py`). Next: label the
-   hand-labelled sentences with Opus 5.5, Sonnet 5.5 and Haiku 5.5, review the disagreements,
-   and choose the model for the labelling run. Credentials: `ant auth login` under WSL, read
-   from Windows through `ANTHROPIC_CONFIG_DIR`.
+6. [ ] **[next] Labelling prompt and run.** The codebook as the system prompt, answers held to
+   the codebook's values by a JSON schema (`src/cb_nlp/classify/llm_label.py`). On the first 56
+   hand labels the three models agreed with each other far more than with the hand labels;
+   Haiku 5.5 was as close to Opus 5.5 as Sonnet 5.5 was. Plan, approved 2026-12-07, to start
+   when the review of the 41 flagged items is done: the 5,000 sentences are drawn
+   (`data/labels/llm/run1/sample.parquet`); a pilot batch of 200 with Haiku to measure cache
+   hits and cost, then Haiku on the other 4,800, and Opus on a random 500 of them to measure
+   Haiku's agreement with Opus. Expected cost under $10.
+   `--submit first:200 --part pilot --model claude-haiku-5-5`, then `--submit rest --part
+   main`, then `--submit random:500 --part check --model claude-opus-5-5`; `--collect`,
+   `--compare claude-haiku-5-5 claude-opus-5-5`.
 7. [ ] **[blocked: steps 2, 3] Labelling run and agreement check.** Label the training sample;
    compare the model's labels with the hand labels.
 8. [ ] **[blocked: step 7] Fine-tune the assessment and risk classifiers.**
