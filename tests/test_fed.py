@@ -357,3 +357,32 @@ def test_notation_vote_exception_and_announcement_rules():
     assert fed.expected_empty(m, "fomc_statement", today) is None
     assert date(2020, 3, 23) in fed.INCLUDED_NOTATION
     assert date(2019, 10, 4) in fed.EXCLUDED_UNSCHEDULED
+
+
+def test_minutes_continue_after_a_footnote_block_inside_a_reprinted_document():
+    html = (
+        '<html><body><div id="article"><h3>Minutes</h3>'
+        "<p>A meeting was held on Tuesday, June 13, 2017, at 1:00 p.m. and continued on "
+        "Wednesday, June 14, 2017, at 9:00 a.m.</p>"
+        "<p>POLICY NORMALIZATION PRINCIPLES AND PLANS</p>"
+        '<div class="footnotes"><p><a name="fn1a">1. </a>Adopted in 2014. '
+        '<a href="#f1a">Return to text</a></p></div>'
+        "<p><strong>Staff Review of the Economic Situation</strong><br/>Labor market conditions "
+        "continued to strengthen.</p>"
+        '<blockquote>"Effective June 15, 2017, the Committee directs the Desk to undertake '
+        'open market operations.<br/><br/>The Committee directs the Desk to continue rolling over."'
+        "</blockquote>"
+        '<hr/><div class="footnotes"><p><a name="fn1">1.</a> Attended Tuesday only. '
+        '<a href="#f1">Return to text</a></p></div></div></body></html>'
+    )
+    blocks = fed.parse_minutes(html.encode("utf-8")).text.split("\n\n")
+    assert blocks[1:4] == [
+        "POLICY NORMALIZATION PRINCIPLES AND PLANS",
+        "Staff Review of the Economic Situation",
+        "Labor market conditions continued to strengthen.",
+    ]
+    # A quotation with no block element inside it is kept (the directive in 2015-01, 2016-01).
+    assert blocks[4].startswith('"Effective June 15, 2017') and "rolling over" in blocks[4]
+    assert not any(
+        "Return to text" in b or "Attended" in b or "Adopted in 2014" in b for b in blocks
+    )

@@ -475,3 +475,16 @@ def test_unclosed_paragraphs_do_not_nest_into_each_other():
     doc = rbi.parse(html.encode(), _ref("pressconf_transcript"))
     assert [t.text for t in doc.turns] == ["Welcome.", "A question.", "An answer."]
     assert doc.text.count("A question.") == 1
+
+
+def test_heading_set_as_a_span_between_paragraphs_is_kept():
+    html = MINUTES.replace(
+        '<p class="head">Assessment</p>',
+        '<span class="head">\n Statement by Dr. Michael Debabrata Patra </span>',
+    )
+    ref = DocRef("rbi", "minutes", "mpc_minutes", date(2016, 10, 4), "u", "html")
+    blocks = rbi.parse(html.encode(), ref).text.split("\n\n")
+    assert blocks[-2:] == [
+        "Statement by Dr. Michael Debabrata Patra",
+        "2. Global growth has slowed.",
+    ]

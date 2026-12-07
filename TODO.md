@@ -45,15 +45,14 @@ your input or your work, **[later]** not needed for version 1.
 8. [x] **Section tags.** `segments.section` says which part of the minutes a sentence is in
    (staff review, discussion, policy discussion, decision, ...) for Fed, BoE, BoJ and RBI, and
    `member` whose statement it is in RBI minutes. Reprinted statements, directives and
-   resolutions are `annex` and not labelable (6,806 sentences). Hand-sample item 66 is one
+   resolutions are `annex` and not labelable (6,900 sentences). Hand-sample item 66 is one
    of them: skip it. Limits: "Sections of the minutes" in `docs/data_catalogue.md`.
 9. [x] **Release dates for 9 RBA minutes.** The pages carry a wrong date and no other RBA page
    gives the real one. `doc_roles` and `segments` use the meeting date plus 14 days, flagged
    `release_date_inferred` (113 of the other 114 minutes follow that rule exactly).
-   - [ ] **[you] Source text to parse again** (changes `documents.text`, so it needs your
-     go-ahead): four Fed minutes with missing text (2015-01-28, 2016-01-27, 2016-09-21,
-     2017-06-14); two RBI minutes with a lost statement heading (2019-10-04, 2026-08-05);
-     62 Bank of Japan minutes whose staff review starts inside the attendance block.
+   - [x] **Source text parsed again** for 88 documents: five Fed minutes with missing text,
+     two RBI minutes with a lost statement heading, 81 Bank of Japan minutes whose section
+     titles sat in the middle of a paragraph. Nothing else in `documents` changed.
 10. [ ] **[later] Press-conference answers linked to questions.** Add `turn_idx`,
     `question_turn_idx` and `is_answer` to the sentence table. Needed before press conferences
     go into a model run; not needed for statements and minutes.
@@ -71,9 +70,11 @@ your input or your work, **[later]** not needed for version 1.
    - `hand_sample_v0.2_speeches_outlook.csv`: 22 sentences from speeches about the outlook and
      monetary policy.
 
-   6 sentences are Spanish (Banxico before 2018-05). Label them from the translation in
-   `hand_sample_v0.2_translations.csv` (items 5, 18, 23, 42, 83, 95); the model will see
-   the translation.
+   Labelling is done in the Claude artifact "Hand labels v0.2" (a phone-sized page with
+   drop-downs; source in `tools/label_app/`). It holds the labels until they are copied back
+   into these files, so the files are behind it. Nine corpus items need no label because
+   they are not labelable in the sentence table: 2, 9, 44, 48, 55, 66, 75, 84, 94. The 6
+   Spanish sentences (items 5, 18, 23, 42, 83, 95) are shown in translation.
 3. [ ] **[you] How to build the three unlabelled signals.** Decided: the signals include
    direction. That rules out rules alone. Still to choose: a local zero-shot model, or
    Claude-labelled training data followed by fine-tuning (recommended; needs an Anthropic API

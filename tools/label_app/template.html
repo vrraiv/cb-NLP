@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hand labels v0.2</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: one sentence per screen, read in a serif column, with the five drop-downs
+   directly under it and a fixed bar of three thumb-sized buttons at the bottom. */
+:root {
+  --paper: #f4f5f2; --card: #ffffff; --ink: #1c2422; --muted: #5d6965; --line: #d5dad6;
+  --accent: #0f6b5c; --accent-ink: #ffffff; --done: #2e7d4f; --warn: #a15c00; --warn-bg: #fff3dc;
+  --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --serif: "Source Serif 4", Georgia, "Times New Roman", serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #131917; --card: #1c2422; --ink: #e7ece9; --muted: #9aa7a2; --line: #33403c;
+    --accent: #4fc3ad; --accent-ink: #08201b; --done: #6fcf97; --warn: #f0b860; --warn-bg: #3a2c10;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #131917; --card: #1c2422; --ink: #e7ece9; --muted: #9aa7a2; --line: #33403c;
+  --accent: #4fc3ad; --accent-ink: #08201b; --done: #6fcf97; --warn: #f0b860; --warn-bg: #3a2c10;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--paper); color: var(--ink); font-family: var(--sans); font-size: 16px; line-height: 1.45; padding-bottom: 96px; }
+main { max-width: 680px; margin: 0 auto; padding: 12px 16px 24px; display: flex; flex-direction: column; gap: 14px; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
+h1 { font-size: 1.05rem; font-weight: 600; margin: 0; }
+#progress { color: var(--muted); font-variant-numeric: tabular-nums; }
+#status { margin-left: auto; font-size: .82rem; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+#status[data-kind="saved"] { color: var(--done); border-color: var(--done); }
+#status[data-kind="problem"] { color: var(--warn); border-color: var(--warn); background: var(--warn-bg); }
+.bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
+.bar > div { height: 100%; background: var(--accent); width: 0; }
+.nav { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.nav select { flex: 1 1 220px; min-width: 0; }
+.nav label { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: .9rem; }
+select, textarea, button { font: inherit; color: var(--ink); }
+select, textarea { width: 100%; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px; min-height: 46px; }
+select:focus-visible, textarea:focus-visible, button:focus-visible, summary:focus-visible, input:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.meta { color: var(--muted); font-size: .85rem; }
+.meta b { color: var(--ink); font-weight: 600; }
+.ctx { font-family: var(--serif); color: var(--muted); font-size: .95rem; margin: 0; }
+.sentence { font-family: var(--serif); font-size: 1.22rem; line-height: 1.42; margin: 0; padding-left: 12px; border-left: 4px solid var(--accent); }
+.note { background: var(--warn-bg); color: var(--warn); border-radius: 8px; padding: 8px 10px; font-size: .9rem; }
+.original { font-size: .9rem; color: var(--muted); }
+.original p { font-family: var(--serif); margin: 6px 0 0; }
+.fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.field.wide { grid-column: 1 / -1; }
+.field > label { font-size: .8rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.field select.empty { border-color: var(--accent); border-width: 2px; }
+.check { flex-direction: row; align-items: center; gap: 10px; min-height: 46px; }
+.check input { width: 22px; height: 22px; accent-color: var(--accent); }
+.check label { text-transform: none; letter-spacing: 0; font-size: 1rem; font-weight: 400; color: var(--ink); }
+.presets { display: flex; flex-wrap: wrap; gap: 8px; }
+button { border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 10px 14px; min-height: 46px; cursor: pointer; }
+button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+button:disabled { opacity: .45; cursor: default; }
+.presets button { min-height: 40px; padding: 6px 12px; font-size: .9rem; }
+footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--card); border-top: 1px solid var(--line); padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px)); }
+footer > div { max-width: 680px; margin: 0 auto; display: grid; grid-template-columns: 1fr 2fr 1fr; gap: 10px; }
+details { border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; background: var(--card); }
+summary { cursor: pointer; font-weight: 600; }
+details dl { margin: 10px 0 0; display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; font-size: .9rem; }
+details dt { font-weight: 600; }
+details dd { margin: 0; color: var(--muted); }
+details h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 14px 0 0; }
+details ol { margin: 8px 0 0; padding-left: 20px; font-size: .9rem; color: var(--muted); }
+#copy-out { font-size: .85rem; color: var(--muted); }
+@media (max-width: 380px) { .fields { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Hand labels v0.2</h1>
+    <span id="progress">Loading</span>
+    <span id="status" role="status">Connecting</span>
+  </header>
+  <div class="bar" aria-hidden="true"><div id="bar"></div></div>
+
+  <div class="nav">
+    <select id="jump" aria-label="Go to item"></select>
+    <label for="todo-only"><input type="checkbox" id="todo-only" checked> Next skips labelled items</label>
+  </div>
+
+  <section class="card" aria-live="polite">
+    <div class="meta" id="meta"></div>
+    <div class="note" id="skip-note" hidden></div>
+    <p class="ctx" id="before"></p>
+    <p class="sentence" id="sentence"></p>
+    <p class="ctx" id="after"></p>
+    <details class="original" id="original" hidden><summary>Spanish original</summary><p id="original-text"></p></details>
+  </section>
+
+  <section class="fields" id="fields">
+    <div class="field"><label for="f-subject">Subject</label><select id="f-subject"></select></div>
+    <div class="field"><label for="f-topic">Topic</label><select id="f-topic"></select></div>
+    <div class="field"><label for="f-direction">Direction</label><select id="f-direction"></select></div>
+    <div class="field"><label for="f-risk">Risk</label><select id="f-risk"></select></div>
+    <div class="field"><label for="f-risk_to">Risk to</label><select id="f-risk_to"></select></div>
+    <div class="field check"><input type="checkbox" id="f-unsure"><label for="f-unsure">Unsure</label></div>
+    <div class="field wide"><label for="f-comment">Comment</label><textarea id="f-comment" rows="2"></textarea></div>
+  </section>
+
+  <div class="presets">
+    <button type="button" data-preset="none,policy,none,none">Own policy</button>
+    <button type="button" data-preset="none,other,none,none">Procedure or not prose</button>
+    <button type="button" id="clear">Clear this item</button>
+  </div>
+
+  <details>
+    <summary>Codebook quick reference</summary>
+    <h2>Subject: whose economy</h2>
+    <dl><dt>domestic</dt><dd>The bank's own economy (euro area for the ECB).</dd>
+    <dt>global</dt><dd>Other economies, world markets, commodity prices, other central banks.</dd>
+    <dt>both</dt><dd>Both, or a foreign development affecting the domestic economy.</dd>
+    <dt>none</dt><dd>No economy assessed: the decision, procedure, instruments.</dd></dl>
+    <h2>Topic: one per sentence</h2>
+    <dl><dt>activity</dt><dd>Growth, demand, consumption, investment, trade, capacity.</dd>
+    <dt>labour</dt><dd>Employment, unemployment, vacancies, wages.</dd>
+    <dt>inflation</dt><dd>Prices, expectations, price pressures, commodity prices on their own.</dd>
+    <dt>financial</dt><dd>Financial conditions, credit, housing, asset prices, exchange rates.</dd>
+    <dt>policy</dt><dd>Monetary policy settings or intentions, own or another bank's.</dd>
+    <dt>other</dt><dd>Fiscal policy, politics, anything else.</dd></dl>
+    <p class="meta">Ties go in this order: inflation, activity, financial, labour, policy, other.</p>
+    <h2>Direction: of the variable, not good or bad</h2>
+    <dl><dt>stronger</dt><dd>Higher, faster, tighter labour market, easier financial conditions, own currency weaker.</dd>
+    <dt>weaker</dt><dd>Lower, slower, more slack, tighter financial conditions, own currency stronger.</dd>
+    <dt>unchanged</dt><dd>Explicitly stable or as expected.</dd>
+    <dt>mixed</dt><dd>Both ways within one topic; change and level disagree.</dd>
+    <dt>none</dt><dd>No direction stated, or topic is policy or other.</dd></dl>
+    <h2>Risk</h2>
+    <dl><dt>none</dt><dd>A description or central forecast, however hedged.</dd>
+    <dt>upside</dt><dd>Could turn out higher or stronger than the central view.</dd>
+    <dt>downside</dt><dd>Could turn out lower or weaker.</dd>
+    <dt>balanced</dt><dd>Described as balanced or two-sided.</dd>
+    <dt>unspecified</dt><dd>Risk or uncertainty raised without a direction.</dd></dl>
+    <p class="meta">Risk to: the variable at risk; leave empty when risk is none. A risk about policy is "other".</p>
+    <h2>Rules of precedence</h2>
+    <ol>
+      <li>Another central bank's action: global, policy.</li>
+      <li>A foreign cause with a domestic effect: both, and the topic is the domestic effect.</li>
+      <li>The bank's own exchange rate: domestic, financial. Commodity prices: global, unless about domestic prices (both, inflation).</li>
+      <li>The bank's own policy: none, policy, none, none. Procedure: none, other, none, none.</li>
+      <li>A risk sentence still gets subject and topic; direction is none unless it also describes a current state or recent change.</li>
+      <li>Fiscal policy on its own: domestic, other.</li>
+      <li>History, theory and structural commentary: none, other, none, none.</li>
+    </ol>
+  </details>
+
+  <div class="presets">
+    <button type="button" id="copy">Copy all labels as CSV</button>
+    <span id="copy-out" role="status"></span>
+  </div>
+</main>
+
+<footer><div>
+  <button type="button" id="prev">Back</button>
+  <button type="button" id="next" class="primary">Next</button>
+  <button type="button" id="skip">Skip</button>
+</div></footer>
+
+<script type="application/json" id="items">__ITEMS__</script>
+<script>
+(function () {
+  "use strict";
+  var ITEMS = JSON.parse(document.getElementById("items").textContent);
+  var OPTIONS = {
+    subject: ["domestic", "global", "both", "none"],
+    topic: ["activity", "labour", "inflation", "financial", "policy", "other"],
+    direction: ["stronger", "weaker", "unchanged", "mixed", "none"],
+    risk: ["none", "upside", "downside", "balanced", "unspecified"],
+    risk_to: ["activity", "labour", "inflation", "financial", "other"]
+  };
+  var FIELDS = ["subject", "topic", "direction", "risk", "risk_to"];
+  var LOCAL_KEY = "hand-labels-v02";
+  var $ = function (id) { return document.getElementById(id); };
+  var byId = {};
+  ITEMS.forEach(function (it) { byId[String(it.item)] = it; });
+
+  var labels = {};      // item id -> label object
+  var dirty = {};       // item id -> true while a change is not yet stored
+  var db = null, flushing = false, timer = null, current = 0;
+
+  function blank() { return { subject: "", topic: "", direction: "", risk: "", risk_to: "", unsure: false, comment: "" }; }
+  function get(id) { return labels[id] || blank(); }
+  function done(id) {
+    var l = get(id);
+    return !!(l.subject && l.topic && l.direction && l.risk && (l.risk === "none" || l.risk_to));
+  }
+  function started(id) { var l = get(id); return FIELDS.some(function (f) { return l[f]; }) || !!l.comment; }
+
+  function loadLocal() {
+    try {
+      var saved = JSON.parse(localStorage.getItem(LOCAL_KEY) || "{}");
+      labels = saved.labels || {}; dirty = saved.dirty || {};
+      if (typeof saved.current === "number" && saved.current < ITEMS.length) current = saved.current;
+    } catch (e) { labels = {}; dirty = {}; }
+  }
+  function saveLocal() {
+    try { localStorage.setItem(LOCAL_KEY, JSON.stringify({ labels: labels, dirty: dirty, current: current })); } catch (e) {}
+  }
+
+  function setStatus(text, kind) { var s = $("status"); s.textContent = text; s.dataset.kind = kind || ""; }
+  function refreshStatus() {
+    var n = Object.keys(dirty).length;
+    if (!db) { setStatus(n ? n + " kept on this device only" : "Not connected", "problem"); return; }
+    if (n) setStatus("Saving", ""); else setStatus("Saved", "saved");
+  }
+
+  function fillSelect(id, values, value) {
+    var sel = $(id); sel.textContent = "";
+    var list = [""].concat(values);
+    if (value && values.indexOf(value) < 0) list.push(value);   // keep a value from the old sheet
+    list.forEach(function (v) {
+      var o = document.createElement("option"); o.value = v; o.textContent = v || "Choose";
+      sel.appendChild(o);
+    });
+    sel.value = value || "";
+  }
+
+  function label(it) {
+    var mark = it.skip ? "not needed" : done(String(it.item)) ? "done" : started(String(it.item)) ? "started" : "to do";
+    return it.item + " · " + it.bank_name + " " + it.kind + " · " + mark;
+  }
+  function buildJump() {
+    var sel = $("jump"); sel.textContent = "";
+    var groups = {};
+    ITEMS.forEach(function (it, i) {
+      if (!groups[it.set]) { groups[it.set] = document.createElement("optgroup"); groups[it.set].label = it.set; sel.appendChild(groups[it.set]); }
+      var o = document.createElement("option"); o.value = String(i); o.textContent = label(it);
+      groups[it.set].appendChild(o);
+    });
+    sel.value = String(current);
+  }
+  function refreshJump() {
+    var opts = $("jump").options;
+    for (var i = 0; i < opts.length; i++) opts[i].textContent = label(ITEMS[Number(opts[i].value)]);
+    $("jump").value = String(current);
+  }
+  function progress() {
+    var need = ITEMS.filter(function (it) { return !it.skip; });
+    var n = need.filter(function (it) { return done(String(it.item)); }).length;
+    $("progress").textContent = n + " of " + need.length + " labelled";
+    $("bar").style.width = (100 * n / need.length) + "%";
+  }
+
+  function render() {
+    var it = ITEMS[current], id = String(it.item), l = get(id);
+    var meta = $("meta"); meta.textContent = "";
+    var b = document.createElement("b"); b.textContent = "Item " + it.item; meta.appendChild(b);
+    meta.appendChild(document.createTextNode(" · " + it.bank_name + " · " + it.kind + " · " + it.date + (it.heading ? " · " + it.heading : "")));
+    var note = $("skip-note");
+    note.hidden = !it.skip; note.textContent = it.skip ? "No label needed: " + it.skip : "";
+    $("before").textContent = it.before || "";
+    $("sentence").textContent = it.text_en || it.text;
+    $("after").textContent = it.after || "";
+    $("original").hidden = !it.text_en; $("original-text").textContent = it.text_en ? it.text : "";
+    FIELDS.forEach(function (f) {
+      fillSelect("f-" + f, OPTIONS[f], l[f]);
+      $("f-" + f).classList.toggle("empty", !l[f] && !(f === "risk_to"));
+    });
+    $("f-risk_to").disabled = !l.risk || l.risk === "none";
+    $("f-risk_to").classList.toggle("empty", !$("f-risk_to").disabled && !l.risk_to);
+    $("f-unsure").checked = !!l.unsure;
+    $("f-comment").value = l.comment || "";
+    $("prev").disabled = current === 0;
+    refreshJump(); progress(); saveLocal();
+  }
+
+  function change(patch) {
+    var id = String(ITEMS[current].item), l = Object.assign(blank(), get(id), patch);
+    if (!l.risk || l.risk === "none") l.risk_to = "";
+    else if (!l.risk_to && patch.risk) {
+      l.risk_to = OPTIONS.risk_to.indexOf(l.topic) >= 0 ? l.topic : l.topic === "policy" ? "other" : "";
+    }
+    labels[id] = l; dirty[id] = true;
+    render(); refreshStatus(); schedule();
+  }
+  function schedule() { clearTimeout(timer); timer = setTimeout(flush, 700); }
+
+  function flush() {
+    if (!db || flushing) return;
+    var ids = Object.keys(dirty);
+    if (!ids.length) { refreshStatus(); return; }
+    flushing = true;
+    var id = ids[0], sent = JSON.stringify(get(id));
+    var body = Object.assign({ item: Number(id), updated: new Date().toISOString() }, JSON.parse(sent));
+    db.doc("labels/" + id).set(body).then(function () {
+      if (JSON.stringify(get(id)) === sent) delete dirty[id];
+      flushing = false; saveLocal(); refreshStatus(); flush();
+    }, function (e) {
+      flushing = false;
+      setStatus("Could not save; will retry", "problem");
+      setTimeout(flush, 5000);
+    });
+  }
+
+  function connect(tries) {
+    if (!(window.claude && typeof window.claude.use === "function")) {
+      if (tries > 0) setTimeout(function () { connect(tries - 1); }, 500); else refreshStatus();
+      return;
+    }
+    var waiting = setTimeout(function () {
+      if (!db) setStatus("Storage not reached; labels are kept on this device", "problem");
+    }, 10000);
+    window.claude.use("db").then(function (d) {
+      if (!d) { clearTimeout(waiting); refreshStatus(); return; }
+      d.collection("labels").limit(1000).onSnapshot(function (snap) {
+        clearTimeout(waiting);
+        db = d;
+        snap.docs.forEach(function (doc) {
+          if (dirty[doc.id] || !byId[doc.id]) return;      // a local change not yet stored wins
+          var data = doc.data() || {}, l = blank();
+          Object.keys(l).forEach(function (k) { if (data[k] !== undefined && data[k] !== null) l[k] = data[k]; });
+          labels[doc.id] = l;
+        });
+        render(); refreshStatus(); flush();
+      }, function () { clearTimeout(waiting); db = null; refreshStatus(); });
+    }, function () { clearTimeout(waiting); refreshStatus(); });
+  }
+
+  function go(i) { current = Math.max(0, Math.min(ITEMS.length - 1, i)); render(); window.scrollTo(0, 0); }
+  function nextIndex(from) {
+    if (!$("todo-only").checked) return Math.min(ITEMS.length - 1, from + 1);
+    for (var k = 1; k <= ITEMS.length; k++) {
+      var i = (from + k) % ITEMS.length, it = ITEMS[i];
+      if (!it.skip && !done(String(it.item))) return i;
+    }
+    return from;
+  }
+
+  FIELDS.forEach(function (f) {
+    $("f-" + f).addEventListener("change", function (e) { var p = {}; p[f] = e.target.value; change(p); });
+  });
+  $("f-unsure").addEventListener("change", function (e) { change({ unsure: e.target.checked }); });
+  $("f-comment").addEventListener("change", function (e) { change({ comment: e.target.value.trim() }); });
+  document.querySelectorAll("[data-preset]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var v = btn.dataset.preset.split(",");
+      change({ subject: v[0], topic: v[1], direction: v[2], risk: v[3], risk_to: "" });
+    });
+  });
+  $("clear").addEventListener("click", function () { change(blank()); });
+  $("prev").addEventListener("click", function () { go(current - 1); });
+  $("next").addEventListener("click", function () { go(nextIndex(current)); });
+  $("skip").addEventListener("click", function () { go(current + 1); });
+  $("jump").addEventListener("change", function (e) { go(Number(e.target.value)); });
+
+  $("copy").addEventListener("click", function () {
+    var q = function (s) { s = String(s == null ? "" : s); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+    var rows = ["item,subject,topic,direction,risk,risk_to,unsure,comment"];
+    ITEMS.forEach(function (it) {
+      var l = get(String(it.item));
+      rows.push([it.item, l.subject, l.topic, l.direction, l.risk, l.risk_to, l.unsure ? "x" : "", l.comment].map(q).join(","));
+    });
+    var out = $("copy-out");
+    try {
+      navigator.clipboard.writeText(rows.join("\n")).then(function () { out.textContent = "Copied " + (rows.length - 1) + " rows."; },
+        function () { out.textContent = "Copying was refused by the browser."; });
+    } catch (e) { out.textContent = "Copying is not available here."; }
+  });
+
+  loadLocal();
+  if (get(String(ITEMS[current].item)) && (ITEMS[current].skip || done(String(ITEMS[current].item)))) {
+    var first = nextIndex(current - 1 < 0 ? ITEMS.length - 1 : current - 1);
+    current = first;
+  }
+  buildJump(); render(); refreshStatus(); connect(20);
+})();
+</script>
+</body>
+</html>

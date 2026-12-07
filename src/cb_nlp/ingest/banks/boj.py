@@ -38,7 +38,7 @@ from cb_nlp.ingest.banks.pdfutil import pdf_paragraphs
 log = logging.getLogger(__name__)
 
 CODE = "boj"
-PARSER_VERSION = "2"
+PARSER_VERSION = "3"
 BASE = "https://www.boj.or.jp"
 CURRENT = f"{BASE}/en/mopo/mpmsche_minu/index.htm"
 PAST = f"{BASE}/en/mopo/mpmsche_minu/past.htm"
@@ -216,6 +216,16 @@ _NOTICE_RES = (
 )
 
 
+# A numbered section title of the minutes that the PDF layout leaves in the middle of a paragraph:
+# in most minutes "I. Summary of Staff Reports ..." follows the attendance list on the same line,
+# so the first sentences of the staff review were read as part of that list.
+_SECTION_START_RE = re.compile(
+    r"(?<=\S) (?=[IVX]{1,4}\. (?:Summary of (?:Staff Reports|Discussions)"
+    r"|Remarks by Government Representatives|Votes\b|Approval of the|Discussion (?:on|regarding)"
+    r"|Amendment to))"
+)
+
+
 def _strip_notices(p: str) -> str:
     for rx in _NOTICE_RES:
         p = rx.sub("", p)
@@ -230,6 +240,8 @@ def parse(raw: bytes, ref: DocRef) -> ParsedDoc:
             piece = _strip_notices(piece)
             if piece:
                 paras.append(piece)
+    if ref.doc_subtype == "minutes":
+        paras = [piece for p in paras for piece in _SECTION_START_RE.split(p)]
     warnings: list[str] = []
     release = None
     for i, p in enumerate(paras[:6]):

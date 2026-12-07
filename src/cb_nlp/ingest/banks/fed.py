@@ -47,7 +47,7 @@ from cb_nlp.ingest.banks.htmlutil import clean as _clean
 log = logging.getLogger(__name__)
 
 CODE = "fed"
-PARSER_VERSION = "1"
+PARSER_VERSION = "2"
 BASE = "https://www.federalreserve.gov"
 CURRENT_CALENDAR = f"{BASE}/monetarypolicy/fomccalendars.htm"
 DOC_SUBTYPES = (
@@ -443,14 +443,28 @@ def parse_minutes(raw: bytes, ref: DocRef | None = None) -> ParsedDoc:
         a.decompose()
     title_el = art.find("h3")
     title = _clean(title_el.get_text()) if title_el else None
-    # Content ends where the footnotes begin: a top-level <hr>, a div.footnotes, or the first
-    # "1. ... Return to text" paragraph (the layouts differ between years).
+    # Content ends where the closing footnotes begin: a top-level <hr>, a div.footnotes, or the
+    # first "1. ... Return to text" paragraph (the layouts differ between years). A reprinted
+    # document can carry a footnote block of its own in the middle of the minutes (2016-09,
+    # 2017-06): the content then ends at the last run of footnote elements, and the earlier
+    # ones are dropped without ending it.
     top = art.find_all(True, recursive=False)
-    cut = next((i for i, c in enumerate(top) if _is_footnote_start(c)), None)
+    notes = [_is_footnote_start(c) for c in top]
+    cut = None
+    for i in range(len(top) - 1, -1, -1):
+        if notes[i]:
+            cut = i
+        elif _clean(top[i].get_text()) and cut is not None:
+            break
     holder = BeautifulSoup("<div></div>", "html.parser").div
-    for c in top[:cut]:
-        if c is not title_el:
+    for c, note in zip(top[:cut], notes[:cut], strict=True):
+        if c is not title_el and not note:
             holder.append(c.extract())
+    # A directive or statement quoted as bare text in a <blockquote> (2015-01, 2016-01) has no
+    # block element inside it, and the block reader would skip it.
+    for quote in holder.find_all("blockquote"):
+        if not quote.find(["p", "li", "table", "div", "ul", "ol", "blockquote"]):
+            quote.name = "p"
     blocks = list(_blocks(holder))
     warnings: list[str] = []
     if cut is None:

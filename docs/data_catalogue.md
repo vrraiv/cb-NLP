@@ -429,7 +429,7 @@ Maps each `doc_subtype` to a role that is comparable across banks (`src/cb_nlp/n
 - 981 of 1,034 meetings have a canonical decision text. The other 53 are Bank of Korea
   meetings before 2020-07 where only the one-line decision exists.
 
-### `segments` (433,696 rows, one per sentence)
+### `segments` (434,431 rows, one per sentence)
 
 | Column | Meaning |
 |---|---|
@@ -446,12 +446,12 @@ Maps each `doc_subtype` to a role that is comparable across banks (`src/cb_nlp/n
 
 | | Sentences |
 |---|---:|
-| All | 433,696 |
-| Labelable | 328,543 |
-| Labelable, statements and minutes | 247,855 (decision 37,170; deliberation 210,685) |
-| of which canonical documents | 201,928 |
+| All | 434,431 |
+| Labelable | 329,122 |
+| Labelable, statements and minutes | 248,434 (decision 37,170; deliberation 211,264) |
+| of which canonical documents | 202,507 |
 | of which Spanish | 43,646 (8,711 in canonical documents) |
-| Among the WCB hand labels (exclude from evaluation) | 6,950 |
+| Among the WCB hand labels (exclude from evaluation) | 6,969 |
 
 - **Share of prose.** In statements and minutes, 94% of characters are in `text` segments. By
   sentence count: text 85%, headings 6%, attendance 4%, tables 1.4%, annex 1%, the rest
@@ -470,28 +470,28 @@ are not detected as headings. Labelable sentences per section:
 
 | Section | Fed minutes | BoE minutes | BoJ minutes | BoJ opinions | RBI minutes |
 |---|---:|---:|---:|---:|---:|
-| `front_matter` (title, attendance, organisational items) | 1,074 | 252 | 379 | 153 | 503 |
+| `front_matter` (title, attendance, organisational items) | 1,124 | 252 | 379 | 153 | 503 |
 | `summary` (the Monetary Policy Summary) | | 2,999 | | | |
-| `staff_review` (staff reports and forecast) | 11,530 | 10,607 | 7,340 | | |
-| `discussion` (members on the economy) | 5,004 | 437 | 8,793 | 2,378 | |
-| `policy_discussion` (members on policy) | 1,873 | 6,329 | 4,764 | 2,253 | |
+| `staff_review` (staff reports and forecast) | 11,715 | 10,607 | 7,396 | | |
+| `discussion` (members on the economy) | 5,136 | 437 | 8,793 | 2,378 | |
+| `policy_discussion` (members on policy) | 1,899 | 6,329 | 4,764 | 2,253 | |
 | `government` (government representatives) | | | 1,693 | 708 | |
 | `member_statement` (one member's statement) | | | | | 12,298 |
-| `decision` (decision, vote, dissents) | 1,942 | 644 | 2,062 | | 6 |
-| `other` (special topics) | 1,431 | | 675 | 11 | |
-| `annex` (a reprinted document), not labelable | 2,027 | | 63 | | 4,556 |
+| `decision` (decision, vote, dissents) | 2,013 | 644 | 2,062 | | 6 |
+| `other` (special topics) | 1,490 | | 675 | 11 | |
+| `annex` (a reprinted document), not labelable | 2,121 | | 63 | | 4,556 |
 | `footnote` (page footnotes), not labelable | | | 160 | | |
 
-- **Reprints are left out of the labelable set** (6,806 sentences, all in canonical
-  documents). Fed minutes reprint the statement (1,363 sentences, all found word for word in
-  the statement document), the directive (602) and other texts (62); the directive has no
-  document of its own in the corpus, so those sentences are not classified anywhere. RBI
-  minutes reprint the resolution: 4,548
-  of 4,556 sentences are word for word in the `mpc_resolution` document. Bank of Japan: the 63
-  are the statement in three minutes whose "Attachment" line starts with a page number.
+- **Reprints are left out of the labelable set** (6,900 sentences, all in canonical
+  documents). Fed minutes reprint the statement, the directive and a few other texts (2,121
+  sentences). Before the four minutes below were parsed again, 1,363 of these were the
+  statement, all found word for word in the statement document, and 602 the directive, which
+  has no document of its own in the corpus and so is not classified anywhere. RBI minutes
+  reprint the resolution: 4,548 of 4,556 sentences are word for word in the `mpc_resolution`
+  document. Bank of Japan: the 63 are the statement in three minutes whose "Attachment" line
+  starts with a page number.
 - **`member`** is the member's name for `member_statement` sentences: 22 members, honorifics
-  removed. It is missing for 103 sentences in two minutes (2019-10-04, 2026-08-05) where one
-  statement heading is lost at ingest and two statements run together.
+  removed. Every one of the 62 minutes has six named statements.
 - **Bank of England: `policy_discussion` is everything under "The immediate policy decision".**
   That heading covers a recap of the outlook as well as the policy debate. Only 34 of 104
   documents mark where one ends ("The Committee turned to its immediate policy decision.");
@@ -524,10 +524,18 @@ are not detected as headings. Labelable sentences per section:
   heading, and 53 sentences that begin "Participants ..." were not labelable. The Bank of
   England minutes of 2015-09 were split at a page header: 24 sentences move from decision text
   to deliberation text.
-- **Needs a new parse of the source, not done:** four Fed minutes lack text in `documents`
-  (2016-09-21 and 2017-06-14 are cut off after a reprinted document; 2015-01-28 and 2016-01-27
-  lack the directive and statement); in 62 Bank of Japan minutes the first sentences of the
-  staff review are fused into the attendance block; the two RBI statement headings above.
+- **Source text parsed again** (2026-12-06; `documents.text` changed for 88 documents, all
+  other documents byte for byte the same; parser versions Fed 2, RBI 2, Bank of Japan 3):
+  - Fed minutes of 2016-09-21 and 2017-06-14 stopped at the footnote of a reprinted document
+    (17,486 and 10,944 characters; now 70,255 and 56,136). Those of 2015-01-28 and 2016-01-27
+    lacked the directive and statement, which are quoted without paragraph tags; 2017-02-01
+    gained two secretary's notes for the same reason.
+  - RBI minutes of 2019-10-04 and 2026-08-05 each lacked one "Statement by ..." heading.
+  - 81 Bank of Japan minutes: a paragraph break before a numbered section title that followed
+    other text on the same line (107 breaks; no other character changed). The first
+    sentences of the staff review are no longer read as part of the attendance list.
+  - Sentence ids after the changed point shift in those documents. Three hand-sample rows
+    (items 68, 77, 82) were re-keyed to the same sentences.
 
 Trailers and name lines:
 

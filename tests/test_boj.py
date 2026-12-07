@@ -58,3 +58,31 @@ def test_bullets_split_into_paragraphs(monkeypatch):
     ref = DocRef("boj", "minutes", "summary_of_opinions", date(2024, 1, 23), "u", "pdf")
     doc = boj.parse(b"", ref)
     assert doc.text == "Summary of Opinions\n\nFirst view.\n\nSecond view."
+
+
+def test_section_title_after_the_attendance_list_starts_a_paragraph(monkeypatch):
+    from datetime import date
+
+    from cb_nlp.ingest.banks import boj
+    from cb_nlp.ingest.banks.base import DocRef
+
+    line = (
+        "NAKAMURA Koji, Director-General 5 Present on March 19 from 10:15 a.m. "
+        "I. Summary of Staff Reports on Economic and Financial Developments6 A. Market Operations "
+        "The Bank had been conducting market operations. Mr. I. Miyashita was present."
+    )
+    monkeypatch.setattr(boj, "pdf_paragraphs", lambda raw: [line, "V. Votes The Chairman voted."])
+    minutes = boj.parse(b"", DocRef("boj", "minutes", "minutes", date(2024, 3, 19), "u", "pdf"))
+    assert minutes.text.split("\n\n") == [
+        "NAKAMURA Koji, Director-General 5 Present on March 19 from 10:15 a.m.",
+        (
+            "I. Summary of Staff Reports on Economic and Financial Developments6 A. Market Operations "
+            "The Bank had been conducting market operations. Mr. I. Miyashita was present."
+        ),
+        "V. Votes The Chairman voted.",
+    ]
+    # Only in minutes: a statement that mentions the title is left as it is.
+    statement = boj.parse(
+        b"", DocRef("boj", "statement", "mp_statement", date(2024, 3, 19), "u", "pdf")
+    )
+    assert statement.text.split("\n\n")[0] == line

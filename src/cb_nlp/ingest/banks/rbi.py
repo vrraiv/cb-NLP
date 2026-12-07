@@ -59,7 +59,7 @@ from cb_nlp.ingest.banks.htmlutil import blocks, clean
 log = logging.getLogger(__name__)
 
 CODE = "rbi"
-PARSER_VERSION = "1"
+PARSER_VERSION = "2"
 BASE = "https://www.rbi.org.in"
 LISTING_URL = f"{BASE}/scripts/Annualpolicy.aspx"
 DOC_SUBTYPES = (
@@ -591,6 +591,10 @@ def _statement_text(soup: BeautifulSoup) -> str:
         raise ValueError("no content table on page")
     paras: list[str] = []
     for td in cells:
+        # A heading set as <span class="head"> between paragraphs, where the page normally has
+        # <p class="head"> (two "Statement by ..." lines in MPC minutes): read it as a block.
+        for span in td.find_all("span", class_="head", recursive=False):
+            span.name = "p"
         paras += [clean(normalize_text(b)) for b in blocks(td) if b]
     total = len(clean(normalize_text(tbl.get_text(" "))))
     if sum(len(p) for p in paras) < 0.8 * total:  # bare text nodes the block walker skips
