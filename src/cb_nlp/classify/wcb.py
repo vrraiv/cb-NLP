@@ -90,6 +90,8 @@ def report(truth: pd.DataFrame, predicted: dict[str, list[int]]) -> pd.DataFrame
     rows = {}
     for name, mask in subsets.items():
         keep = mask.to_numpy()
+        if not keep.any():
+            continue  # e.g. a held-out bank that is not one of ours
         part = {
             task: [v for v, k in zip(values, keep, strict=True) if k]
             for task, values in predicted.items()

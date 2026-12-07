@@ -703,6 +703,70 @@ uv run python -m cb_nlp.normalize.translate_ollama               # canonical, la
   2018-05), character n-gram F-score: NLLB 0.719, NLLB with glossary 0.727, Hy-MT2 0.715;
   numbers equal to the reference in 96.8%, 96.8% and 97.0%. A tie on wording.
 
+### `segment_scores` (329,117 rows, one per labelable sentence)
+
+Stance, forward-looking and certainty for every labelable sentence
+(`src/cb_nlp/classify/`). Translated sentences are scored on their English
+(`translate.english_text`); 5 labelable Spanish sentences with no usable translation get no
+row.
+
+```bash
+uv run python -m cb_nlp.classify.baseline --leave-one-bank-out                    # n-gram floor
+uv run --extra transformers python -m cb_nlp.classify.encoder --seed 5768          # one model
+uv run --extra transformers python -m cb_nlp.classify.encoder --leave-out bank_of_india
+uv run --extra transformers python -m cb_nlp.classify.score                        # this table
+```
+
+| Column | Meaning |
+|---|---|
+| `segment_id`, `translated` | As in `segments`; whether the English is a translation |
+| `p_stance_hawkish`, `p_stance_dovish`, `p_stance_neutral`, `p_stance_irrelevant` | Calibrated probabilities |
+| `stance_score` | `p_stance_hawkish - p_stance_dovish`, from -1 to +1 |
+| `p_temporal_*`, `p_certainty_*` | Calibrated probabilities of the other two tasks |
+| `stance`, `temporal`, `certainty` | The most probable class |
+| `scorer` | Encoder, the three WCB splits and the scorer version |
+
+- **Model.** `FacebookAI/roberta-base` (MIT, commit `e2da8e2f`), one encoder with a linear head
+  per task on the mean of its token vectors, fine-tuned for 4 epochs on the WCB hand labels
+  (25,000 sentences of 25 banks' minutes, lower-cased). One model per published split (seeds
+  5768, 78516, 944601), each kept at its best validation epoch and calibrated by one
+  temperature per task fitted on its validation split. The table averages the three models'
+  probabilities. Weights are in `models/stance/` (not in git). **The weights inherit WCB's
+  licence: non-commercial use only.**
+- **Chosen over `answerdotai/ModernBERT-base`** on mean validation macro-F1 over the three
+  tasks: 0.787 against 0.776.
+- **Test-split macro-F1**, mean of the three splits (n-gram baseline in brackets): stance 0.719
+  (0.623), forward-looking 0.864 (0.830), certainty 0.778 (0.741). Standard error from the
+  test sample about 0.010; spread across the three splits 0.004. For reference, always
+  predicting the most common stance class scores 0.13 and guessing in the class proportions
+  0.25.
+- **Errors that matter for the signal.** On one test split, 12.7% of sentences with a stance
+  were given the opposite one (hawkish 198 times called dovish, dovish 101 times called
+  hawkish); the rest of the errors involve `neutral`, which only shrinks the signal toward 0.
+- **A bank the model has not seen.** Trained on 24 banks and tested on all 1,000 sentences of
+  the 25th: stance 0.663 over all 25 banks (0.539 to 0.782), 0.677 over our ten. The cost of
+  not seeing a bank, measured on the same bank (its 450 test sentences in-sample against its
+  1,000 held out): 0.012 on average over our ten banks, not distinguishable from zero; RBI
+  0.068 (standard error 0.028) is the one clear case. Norges Bank, which WCB does not cover,
+  should be read like a held-out bank (about 0.68).
+- **Calibration.** Expected calibration error of stance, against the value a perfectly
+  calibrated model would show on the same number of sentences (0.033 at 1,000): at that floor
+  for seven of our ten banks held out, slightly above for BoJ (0.063) and Banxico (0.067),
+  and well above for RBI (0.127; in-sample 0.086). On held-out RBI sentences the model is
+  right 67% of the time when it is 80-90% sure, and 80% when it is 90-100% sure.
+- **Level and movement on held-out banks.** Mean `stance_score` minus mean true label
+  (hawkish +1, dovish -1): -0.08 (BoK, BoC) to +0.08 (Fed, BoJ). A constant level difference
+  drops out when each bank's series is standardised on its own, as the cross-bank measure
+  does. Correlation of yearly means with the true labels: 0.82 on average, RBI 0.28 (9 years).
+- **Face validity on our corpus** (not a test: the decision is announced in the same text).
+  Mean `stance_score` of the canonical decision text: cut -0.20, hold -0.07, hike +0.29 (124,
+  675 and 168 meetings); of the minutes: -0.18, -0.06, +0.14. Banco de México minutes of 2018
+  score 0.113 translated and 0.110 in English.
+- **Not checked on our text.** WCB is minutes only and the hand sample has no stance field, so
+  stance on decision statements is unvalidated until the outcome test (`docs/nlp_plan.md`,
+  stage 3). The 6,969 sentences that are WCB hand labels were in training; keep them out of
+  any evaluation.
+
 ### `policy_decisions` (1,034 rows, one per meeting) and `policy_rates` (54,162 daily rows)
 
 The outcome of each meeting: `rate_before`, `rate_after`, `change_bp`, `action` (cut / hold /

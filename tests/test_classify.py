@@ -45,6 +45,12 @@ def test_scores_and_report_subsets():
     table = wcb.report(rows, wrong)
     assert table.loc["all 25 banks", "n"] == 48 and table.loc["our 10 banks", "n"] == 24
     assert table.loc["2015 onwards", "n"] == 32 and (table["temporal"] == 0).all()
+    other = rows[rows["bank"] == "bank_of_thailand"]
+    part = {
+        t: [v for v, k in zip(perfect[t], rows["bank"] == "bank_of_thailand", strict=True) if k]
+        for t in perfect
+    }
+    assert "our 10 banks" not in wcb.report(other, part).index  # an empty subset is left out
 
 
 def test_calibration_helpers():
@@ -105,3 +111,46 @@ def test_training_loop_learns_and_keeps_the_best_epoch():
     )
     assert metrics["test"]["all 25 banks"]["n"] == len(val)
     assert np.allclose(predictions.filter(like="p_stance_").sum(axis=1), 1.0, atol=1e-5)
+
+
+def test_scores_are_averaged_and_carry_the_signal():
+    from cb_nlp.classify import score
+
+    a = {
+        "stance": np.array([[0.8, 0.1, 0.1, 0.0]]),
+        "temporal": np.array([[0.6, 0.4]]),
+        "certainty": np.array([[0.9, 0.1]]),
+    }
+    b = {
+        "stance": np.array([[0.4, 0.3, 0.3, 0.0]]),
+        "temporal": np.array([[0.2, 0.8]]),
+        "certainty": np.array([[0.7, 0.3]]),
+    }
+    mean = score.average([a, b])
+    assert np.allclose(mean["stance"], [[0.6, 0.2, 0.2, 0.0]])
+    frame = score.to_frame(pd.DataFrame({"segment_id": ["x"], "translated": [False]}), mean)
+    assert frame.loc[0, "stance_score"] == pytest.approx(0.4)
+    assert frame.loc[0, "stance"] == "hawkish" and frame.loc[0, "temporal"] == "not forward looking"
+
+
+def test_only_labelable_segments_with_english_text_are_scored():
+    from cb_nlp.classify import score
+
+    segments = pd.DataFrame(
+        {
+            "segment_id": ["a", "b", "c", "d"], "language": ["en", "en", "es", "es"],
+            "text": ["Inflation ROSE.", "Heading", "La inflación subió.", "El PIB cayó."],
+            "labelable": [True, False, True, True],
+        }
+    )  # fmt: skip
+    translations = pd.DataFrame(
+        {
+            "segment_id": ["c"], "text_source": ["La inflación subió."], "text_en": ["Inflation  rose."],
+            "model_name": ["m"], "model_revision": ["r"], "translator_version": ["1"], "output_truncated": [False],
+        }
+    )  # fmt: skip
+    rows = score.texts_to_score(segments, translations)
+    # b is not labelable; d has no translation, and the Spanish is never scored.
+    assert rows["segment_id"].tolist() == ["a", "c"]
+    assert rows["text"].tolist() == ["inflation rose.", "inflation rose."]
+    assert rows["translated"].tolist() == [False, True]
