@@ -84,3 +84,79 @@ def test_label_rows_with_a_fake_client_and_agreement(tmp_path):
     )
     table = ll.agreement(found, rows)
     assert table.loc["subject", "agree"] == 1.0 and table.loc["topic", "agree"] == 0.0
+
+
+def _segments():
+    rows = []
+    for bank, role, n in (
+        ("fed", "deliberation_text", 40),
+        ("fed", "decision_text", 10),
+        ("bok", "decision_text", 4),
+    ):
+        for i in range(n):
+            rows.append({"segment_id": f"{bank}_{role[:3]}_p{i:04d}_s000", "doc_id": f"{bank}_{role[:3]}", "bank": bank,
+                         "doc_role": role, "para_idx": i, "sent_idx": 0, "language": "en", "labelable": True,
+                         "canonical": True, "in_scope_v1": True, "text": f"Sentence {i} of {bank} {role}."})  # fmt: skip
+    return pd.DataFrame(rows)
+
+
+def test_training_sample_takes_square_root_shares_and_skips_the_hand_sample():
+    seg = _segments()
+    held = {"fed_del_p0000_s000"}
+    sample = ll.training_sample(seg, n=14, exclude=held)
+    sizes = sample.groupby(["bank", "doc_role"]).size().to_dict()
+    # sqrt(39), sqrt(10), sqrt(4) shares of 14: 7.7, 3.9, 2.5, rounded to 8, 4, 2.
+    assert sizes == {
+        ("bok", "decision_text"): 2,
+        ("fed", "decision_text"): 4,
+        ("fed", "deliberation_text"): 8,
+    }
+    assert not sample["segment_id"].isin(held).any()
+    assert sample.loc[sample["bank"] == "bok", "weight"].iloc[0] == 4 / 2
+    assert ll.training_sample(seg, n=14, exclude=held).equals(sample)  # reproducible
+
+
+def test_context_and_batch_requests():
+    seg = _segments()
+    rows = ll.with_context(seg[seg["segment_id"] == "fed_del_p0005_s000"].copy(), seg)
+    assert rows.loc[0, "context_before"] == "Sentence 4 of fed deliberation_text."
+    assert rows.loc[0, "context_after"] == "Sentence 6 of fed deliberation_text."
+    first = ll.with_context(seg[seg["segment_id"] == "fed_del_p0000_s000"].copy(), seg)
+    assert first.loc[0, "context_before"] == ""
+    requests = ll.batch_requests(rows.assign(doc_subtype="fomc_minutes", release_date="2024-01-31"))
+    assert requests[0]["custom_id"] == "fed_del_p0005_s000"
+    assert requests[0]["params"]["system"][1]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+
+
+def test_submit_and_collect_with_a_fake_client(tmp_path):
+    class Batches:
+        def __init__(self):
+            self.status = "in_progress"
+
+        def create(self, requests):
+            self.requests = requests
+            return SimpleNamespace(id="msgbatch_1")
+
+        def retrieve(self, batch_id):
+            return SimpleNamespace(processing_status=self.status)
+
+        def results(self, batch_id):
+            ok = SimpleNamespace(
+                custom_id="a", result=SimpleNamespace(type="succeeded", message=_message(GOOD))
+            )
+            bad = SimpleNamespace(custom_id="b", result=SimpleNamespace(type="expired"))
+            return [ok, bad]
+
+    batches = Batches()
+    client = SimpleNamespace(messages=SimpleNamespace(batches=batches))
+    rows = pd.DataFrame(
+        [{"segment_id": s, "bank": "fed", "doc_subtype": "fomc_minutes", "text": "x"} for s in "ab"]
+    )
+    assert ll.submit(rows, tmp_path, client=client) == "msgbatch_1" and len(batches.requests) == 2
+    assert json.loads((tmp_path / "batch.json").read_text())["n"] == 2
+    assert ll.collect(tmp_path, client=client) is None  # still running
+    batches.status = "ended"
+    found = ll.collect(tmp_path, client=client)
+    assert found.set_index("segment_id").loc["a", "topic"] == "inflation"
+    assert found.set_index("segment_id").loc["b", "error"] == "expired"
+    assert (tmp_path / "labels.parquet").exists()

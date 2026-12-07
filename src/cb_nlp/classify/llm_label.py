@@ -58,7 +58,8 @@ SCHEMA = {
     "required": [*FIELDS, "unsure", "note"],
     "additionalProperties": False,
 }
-# US dollars per million tokens: input, output, cache read, 5-minute cache write.
+# US dollars per million tokens: input, output, cache read, 5-minute cache write (a 1-hour write
+# costs twice the input price; it happens once or a few times per batch).
 PRICES = {
     "claude-opus-5-5": (4.0, 20.0, 0.20, 5.0),
     "claude-sonnet-5-5": (2.0, 10.0, 0.10, 2.5),
@@ -110,12 +111,17 @@ def codebook_text(path: Path = CODEBOOK) -> tuple[str, str]:
     return "".join("## " + p for p in keep).strip() + "\n", version.group(1) if version else "?"
 
 
-def system_prompt(path: Path = CODEBOOK) -> tuple[list[dict], str, str]:
-    """``(system blocks, codebook version, prompt hash)``. The codebook block is cached."""
+def system_prompt(path: Path = CODEBOOK, ttl: str | None = None) -> tuple[list[dict], str, str]:
+    """``(system blocks, codebook version, prompt hash)``. The codebook block is cached, for
+    five minutes or for ``ttl`` ("1h": a batch runs for longer and is not reached in order)."""
     book, version = codebook_text(path)
     blocks = [
         {"type": "text", "text": INSTRUCTIONS},
-        {"type": "text", "text": book, "cache_control": {"type": "ephemeral"}},
+        {
+            "type": "text",
+            "text": book,
+            "cache_control": {"type": "ephemeral", **({"ttl": ttl} if ttl else {})},
+        },
     ]
     digest = hashlib.sha256(
         (INSTRUCTIONS + book + json.dumps(SCHEMA, sort_keys=True)).encode()
@@ -259,6 +265,112 @@ def agreement(rows: pd.DataFrame, labelled: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(out).T
 
 
+# --------------------------------------------------------------------------------------------
+# The labelling run: a sample of the corpus, labelled through the Message Batches API
+# --------------------------------------------------------------------------------------------
+
+SAMPLE_SEED = 20261207
+
+
+def training_sample(segments: pd.DataFrame, n: int = 5000, seed: int = SAMPLE_SEED,
+                    exclude: set[str] = frozenset()) -> pd.DataFrame:  # fmt: skip
+    """``n`` labelable sentences of canonical statements and minutes, for training labels.
+
+    Strata are bank x document role. A stratum gets a share of ``n`` proportional to the square
+    root of its size, so that the Fed's minutes do not crowd out the Bank of Korea's statements
+    and no stratum is left with a handful; ``weight`` is the number of sentences each sampled
+    sentence stands for, for estimates over the whole corpus. Sentences in ``exclude`` (the
+    hand sample) are never drawn.
+    """
+    pool = segments[segments["labelable"] & segments["canonical"] & segments["in_scope_v1"]]
+    pool = pool[~pool["segment_id"].isin(exclude)]
+    sizes = pool.groupby(["bank", "doc_role"]).size()
+    share = (sizes.pow(0.5) / sizes.pow(0.5).sum() * n).round().astype(int).clip(upper=sizes)
+    parts = []
+    for (bank, role), k in share.items():
+        stratum = pool[(pool["bank"] == bank) & (pool["doc_role"] == role)]
+        drawn = stratum.sample(int(k), random_state=seed)
+        parts.append(drawn.assign(weight=len(stratum) / int(k)))
+    return pd.concat(parts, ignore_index=True)
+
+
+def with_context(sample: pd.DataFrame, segments: pd.DataFrame) -> pd.DataFrame:
+    """``sample`` with ``context_before``, ``context_after``, English ``text`` and ``translated``.
+
+    The neighbours are the segments just before and after in the same document, in English
+    where a translation exists (otherwise as written).
+    """
+    docs = segments[segments["doc_id"].isin(sample["doc_id"])].sort_values(
+        ["doc_id", "para_idx", "sent_idx"]
+    )
+    docs = docs.reset_index(drop=True)
+    from cb_nlp.normalize import translate
+
+    english = translate.english_text(docs)
+    text = english["text_en"].where(english["text_en"].notna(), docs["text"])
+    docs = docs.assign(text_en=text.to_numpy(), translated=english["translated"].to_numpy())
+    same_prev = docs["doc_id"].eq(docs["doc_id"].shift(1))
+    same_next = docs["doc_id"].eq(docs["doc_id"].shift(-1))
+    docs["context_before"] = docs["text_en"].shift(1).where(same_prev, "")
+    docs["context_after"] = docs["text_en"].shift(-1).where(same_next, "")
+    cols = ["segment_id", "text_en", "translated", "context_before", "context_after"]
+    out = sample.drop(columns=[c for c in ("text", "translated") if c in sample]).merge(
+        docs[cols], on="segment_id"
+    )
+    return out.rename(columns={"text_en": "text"})
+
+
+def batch_requests(rows: pd.DataFrame, *, model: str = MODEL, effort: str = EFFORT) -> list[dict]:
+    """One batch request per row; ``custom_id`` is the segment id."""
+    system, _, _ = system_prompt(ttl="1h")
+    return [{"custom_id": r["segment_id"], "params": request_params(r, system, model=model, effort=effort)}
+            for r in rows.to_dict("records")]  # fmt: skip
+
+
+def submit(
+    rows: pd.DataFrame, run: Path, *, model: str = MODEL, effort: str = EFFORT, client=None
+) -> str:
+    """Create the batch and write ``run/batch.json`` (its id, model, prompt hash, row count)."""
+    if client is None:
+        import anthropic
+
+        client = anthropic.Anthropic()
+    _, version, digest = system_prompt()
+    batch = client.messages.batches.create(
+        requests=batch_requests(rows, model=model, effort=effort)
+    )
+    run.mkdir(parents=True, exist_ok=True)
+    rows.to_parquet(run / "sample.parquet", index=False)
+    meta = {"batch_id": batch.id, "model": model, "effort": effort, "codebook_version": version,
+            "prompt": digest, "n": len(rows), "created": time.strftime("%Y-%m-%dT%H:%M:%S")}  # fmt: skip
+    (run / "batch.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
+    return batch.id
+
+
+def collect(run: Path, client=None) -> pd.DataFrame | None:
+    """The labels of a finished batch (``run/labels.parquet``), or None while it is running."""
+    if client is None:
+        import anthropic
+
+        client = anthropic.Anthropic()
+    meta = json.loads((run / "batch.json").read_text(encoding="utf-8"))
+    batch = client.messages.batches.retrieve(meta["batch_id"])
+    if batch.processing_status != "ended":
+        return None
+    out = []
+    for result in client.messages.batches.results(meta["batch_id"]):
+        kind = result.result.type
+        if kind == "succeeded":
+            out.append({"segment_id": result.custom_id, **parse(result.result.message)})
+        else:
+            out.append({"segment_id": result.custom_id, "error": kind})
+    frame = pd.DataFrame(out)
+    for key in ("model", "effort", "codebook_version", "prompt"):
+        frame[key] = meta[key]
+    frame.to_parquet(run / "labels.parquet", index=False)
+    return frame
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--dry-run", action="store_true", help="print the prompt; send nothing")
@@ -266,9 +378,39 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--labels", type=Path, help="JSON list of hand labels to compare with")
     parser.add_argument("--model", default=MODEL, choices=sorted(PRICES))
     parser.add_argument("--effort", default=EFFORT, choices=("low", "medium", "high"))
+    parser.add_argument("--sample", type=int, help="draw this many sentences for the labelling run")
+    parser.add_argument("--submit", action="store_true", help="send the drawn sample as a batch")
+    parser.add_argument("--collect", action="store_true", help="fetch the results of the batch")
+    parser.add_argument(
+        "--run", type=Path, default=OUT_DIR / "run1", help="folder of the labelling run"
+    )
     args = parser.parse_args(argv)
 
     system, version, digest = system_prompt()
+    if args.collect:
+        found = collect(args.run)
+        if found is None:
+            print("the batch is still running")
+            return 0
+        ok = found["error"].isna() if "error" in found else pd.Series(True, index=found.index)
+        print(
+            f"{int(ok.sum()):,} labelled, {int((~ok).sum()):,} failed; cost ${cost(found[ok], args.model, batch=True):.2f}"
+        )
+        return 0
+    if args.sample:
+        from cb_nlp.normalize import translate
+
+        segments = pd.read_parquet(translate.SEGMENTS)
+        held = set(hand_sample()["segment_id"])
+        rows = with_context(training_sample(segments, args.sample, exclude=held), segments)
+        print(f"{len(rows):,} sentences drawn from {rows['doc_id'].nunique():,} documents")
+        print(rows.groupby(["bank", "doc_role"]).size().unstack(fill_value=0).to_string())
+        if not args.submit:
+            print("(not sent: add --submit to create the batch)")
+            return 0
+        batch_id = submit(rows, args.run, model=args.model, effort=args.effort)
+        print(f"batch {batch_id} created; folder {args.run}")
+        return 0
     rows = hand_sample(args.labels)
     if args.dry_run:
         chars = sum(len(b["text"]) for b in system)
