@@ -31,6 +31,7 @@ import argparse
 import itertools
 import json
 import math
+import os
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -42,6 +43,13 @@ from cb_nlp.classify import wcb
 from cb_nlp.paths import ROOT
 
 DEFAULT_MODEL = "answerdotai/ModernBERT-base"
+# Commits on Hugging Face that were downloaded (2026-12-07); a model not listed loads at main.
+REVISIONS = {
+    "answerdotai/ModernBERT-base": "8949b909ec900327062f0ebf497f51aef5e6f0c8",  # Apache-2.0
+    "FacebookAI/roberta-base": "e2da8e2f811d1448a5b465c236feacd80ffbac7b",  # MIT
+}
+# Only these files are fetched: weights as safetensors, never a pickle file.
+FILES = ["*.json", "*.txt", "model.safetensors"]
 RUNS = ROOT / "models" / "stance"
 GPU_HEADROOM_GB = 1.0
 MAX_TOKENS = 256  # upper bound; the length used is the 99.5th percentile of the training split
@@ -81,10 +89,19 @@ def fit_temperature(logits: np.ndarray, truth: np.ndarray) -> float:
 
 def build(name: str, allow_download: bool = False):
     """``(tokenizer, model)`` for an encoder in the local cache, with the three heads added."""
+    # transformers otherwise looks up compiled kernels on the Hub while loading a model, and
+    # would download and run them. Only the model files above are fetched.
+    os.environ["USE_HUB_KERNELS"] = "NO"
+    if not allow_download:
+        os.environ["HF_HUB_OFFLINE"] = "1"
     import torch
     from transformers import AutoModel, AutoTokenizer
 
-    source = {"local_files_only": not allow_download}
+    source = {"local_files_only": True, "revision": REVISIONS.get(name)}
+    if allow_download:
+        from huggingface_hub import snapshot_download
+
+        snapshot_download(name, revision=source["revision"], allow_patterns=FILES)
     try:
         tokenizer = AutoTokenizer.from_pretrained(name, **source)
         encoder = AutoModel.from_pretrained(name, **source)
