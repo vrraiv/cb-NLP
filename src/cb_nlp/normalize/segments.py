@@ -16,6 +16,7 @@ character offsets into it, and ``text[char_start:char_end]`` reproduces the segm
     admin       release notes, publication dates, contacts, links
     footnote    numbered references
     table       mostly numbers
+    caption     what is left of a chart or table caption: a unit line, a note, a source
     fragment    too short to judge
 
 For press conferences ``speaker_role`` is taken from ``pressconf_turns``; journalists' and
@@ -29,6 +30,12 @@ next Monetary Policy Report, operational notices). Everything in that block is `
 whatever the sentence looks like on its own. The block runs to the end of the document or to
 the next heading: one statement (2025-01-29) carries footnotes and two market notices after it,
 and those are still classified sentence by sentence.
+
+Banco de México's PDFs get rules of their own (``_banxico_kind``), because the rules above
+read these lines as prose: caption remnants ("Variaciones porcentuales trimestrales, a. e.",
+"Nota: ...", "Fuente: ...") are ``caption``; letter-spaced text from rotated or overprinted
+tables is ``table``; the two lines of the document title and a section title that follows
+its number ("2.2.1.") are ``heading``; the place and date lines are ``admin``.
 """
 
 from __future__ import annotations
@@ -74,8 +81,8 @@ _PRESENT = re.compile(
 # One person and a post, as in Banco de México minutes: "Dr. X Y, Subgobernador."
 _PERSON_AND_POST = re.compile(
     r"^[•·\-\s]*(?:(?:Dr|Dra|Lic|Mtro|Mtra|Ing|Act)\.\s+)?"
-    r"(?:(?:de|del|la|las|los|y)\s+|[A-ZÁÉÍÓÚÑ][\wáéíóúñü.]*\s+){1,8}[A-ZÁÉÍÓÚÑ][\wáéíóúñü]*,\s+"
-    r"(?:Gobernador|Subgobernador|Secretari[oa]|Subsecretari[oa]|Presidente|Governor"
+    r"(?:(?:de|del|la|las|los|y)\s+|[A-ZÁÉÍÓÚÑ][\wáéíóúñü.-]*\s+){1,8}[A-ZÁÉÍÓÚÑ][\wáéíóúñü-]*,\s+"
+    r"(?:Alternate )?(?:Gobernador|Subgobernador|Secretari[oa]|Subsecretari[oa]|Presidente|Governor"
     r"|Deputy Governor|Secretary|Undersecretary)[^,?]*$"
 )
 _FOOTNOTE = re.compile(r"^\[?\d{1,3}\]?\s+\S")
@@ -146,6 +153,74 @@ _BOE_MINUTES = re.compile(r"Minutes of the Monetary Policy Committee meeting end
 _BOE_SPECIAL = re.compile(r"Minutes of the special Monetary Policy Committee meeting")
 
 
+# Banco de México. The PDF parser drops chart and table titles, but a unit line, the tail of a
+# wrapped title, a note or a source line often survives as a paragraph of its own.
+_BX_SEASONAL = re.compile(r"(?:\ba\. ?e\.?|\bs\. ?a\.?)\s*(?:\d/)?$")  # "a. e.", "s. a."
+_BX_NOTE = re.compile(r"^(?:Nota|Note|Fuente|Source)s?:")
+_BX_FOOTNOTE = re.compile(r"^\d{1,2}/ ?\S")  # "3/ Ver Nota Metodológica ..."
+_BX_NUMBERS_END = re.compile(r"(?:\s-?\d+(?:\.\d+)?%?){3,}\s*$")  # a table row
+_BX_UNIT = re.compile(
+    r"[Pp]untos porcentuales|[Pp]untos base\b|[Bb]asis points|[Pp]ercentage points?"
+    r"|[Vv]ariaci[oó]n(?:es)? (?:anual|porcentual|trimestral|mensual)|percentage change"
+    r"|[Aa]nnual change|\ben por ciento\b|\b[Ii]n percent\b|\bPor ciento$|\bPercent$"
+    r"|[ÍI]ndices? \d{4} ?= ?100|Inde(?:x|xes) \d{4} ?= ?100|[Dd][oó]lares por barril"
+    r"|[Dd]ollars per barrel"
+)
+# The document title, which the parser leaves as two lines. "polí ca" is a lost ligature.
+_BX_TITLE = re.compile(
+    r"^(?:Minuta n[uú]mero \d+|Minutes number \d+"
+    r"|decisi[oó]n de pol[ií] ?(?:ti)?ca monetaria anunciada el"
+    r"|the monetary policy decision announced on)\b"
+)
+_BX_PLACE = re.compile(
+    r"^(?:\d\.\d\.? )?(?:Lugar|Place|Fecha de la sesi[oó]n"
+    r"|Date of (?:the )?(?:Governing Board )?meeting)\b[^.]{0,40}:"
+)
+_SECTION_NUMBER = re.compile(r"^(?:[A-Z]\.)?\d+(?:\.\d+)*\.?$")
+
+
+def _letter_spaced(text: str) -> bool:
+    """A rotated or overprinted table: "S e r v ic e s H o u s in g E d u c a tio n"."""
+    words = text.split()
+    if len(words) < 8:
+        return False
+    one = sum(len(w) == 1 for w in words) / len(words)
+    two = sum(len(w) <= 2 for w in words) / len(words)
+    return one >= 0.4 or (one >= 0.25 and two >= 0.75)
+
+
+def _banxico_kind(text: str, kind: str, sent_idx: int, n_sents: int, first: str) -> str:
+    """``seg_type`` of a Banco de México segment; ``first`` is its paragraph's first sentence."""
+    if _letter_spaced(text):
+        return "table"
+    if len(text) <= 200 and (
+        _BX_SEASONAL.search(text) or _BX_NOTE.match(text) or _BX_FOOTNOTE.match(text)
+    ):
+        return "caption"
+    if _BX_TITLE.match(text):
+        return "heading"
+    if _BX_PLACE.match(text):
+        return "admin"
+    stripped = text.rstrip(_CLOSERS)
+    unterminated = not stripped or stripped[-1] not in _TERMINAL + ":"
+    # "2.2.1." and the section title after it come out as two sentences of one paragraph.
+    if (
+        kind != "attendance"
+        and sent_idx > 0
+        and unterminated
+        and len(text) <= 140
+        and _SECTION_NUMBER.match(first)
+    ):
+        return "heading"
+    if n_sents == 1 and unterminated and len(text) <= 200 and _BX_UNIT.search(text):
+        return "caption"
+    if n_sents == 1 and unterminated and _BX_NUMBERS_END.search(text):
+        return "table"
+    if kind == "heading" and not re.search(r"[^\W\d_]{3}", text):
+        return "fragment"  # "S", "1 u": single letters of a rotated table
+    return kind
+
+
 def _boe_split(text: str) -> int | None:
     """Offset where the minutes start in a combined BoE summary-and-minutes document."""
     special = [m.start() for m in _BOE_SPECIAL.finditer(text)]
@@ -184,6 +259,7 @@ def segment_document(doc: pd.Series, turns: pd.DataFrame | None = None) -> list[
     is_pressconf = role.role == roles.PRESSCONF
     starts = [a for a, _, _ in spans]
     is_boc = doc["bank"] == "boc"
+    is_banxico = doc["bank"] == "banxico"
     trailer = _BOC_NOTE if is_boc else None
     if (doc["bank"], doc["doc_subtype"]) == ("boe", "mp_decision"):
         trailer = _BOE_NOTES
@@ -193,6 +269,9 @@ def segment_document(doc: pd.Series, turns: pd.DataFrame | None = None) -> list[
         sents = sentences(text, a, b)
         for s, (i, j) in enumerate(sents):
             kind = seg_type(text[i:j], whole_paragraph=len(sents) == 1)
+            if is_banxico:
+                first = text[sents[0][0] : sents[0][1]]
+                kind = _banxico_kind(text[i:j], kind, s, len(sents), first)
             if s == 0 and kind == "text":
                 # Paragraph numbers ("23 Cost pressures...", "4. The MPC...") are not prose.
                 i += _PARA_NUMBER.match(text[i:j]).end()
@@ -205,8 +284,8 @@ def segment_document(doc: pd.Series, turns: pd.DataFrame | None = None) -> list[
                     in_note = False
                 if in_note:
                     kind = "admin"
-            if kind == "heading":
-                heading = seg
+            if kind == "heading" and not (is_banxico and _BX_TITLE.match(seg)):
+                heading = seg  # the document title is not a section heading
             if role.role == roles.SPLIT:
                 seg_role = (
                     roles.DELIBERATION if split_at is not None and i >= split_at else roles.DECISION

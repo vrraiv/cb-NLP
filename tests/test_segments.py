@@ -317,3 +317,79 @@ def test_boe_special_minutes_split():
     assert segments._boe_split(f"{head} Publication date. " + "x" * 400 + f" {head} 2") == 0
     both = f"{head} " + "x" * 300 + " Monetary Policy Summary " + "y" * 400 + f" {head} 1 z"
     assert both[segments._boe_split(both) :].startswith(head) and segments._boe_split(both) > 700
+
+
+def _banxico(text, **kw):
+    kw = {"doc_id": "banxico_minutes_20160811", "bank": "banxico", "doc_subtype": "minutes"} | kw
+    return _doc(text=text, language="es", **kw)
+
+
+_BX_PROSE = "La actividad económica continuó expandiéndose a un ritmo moderado en el trimestre."
+
+
+def test_banxico_caption_remnants_are_not_prose():
+    remnants = [
+        "Variaciones porcentuales trimestrales, a. e.",
+        "contributions in percentage points, s. a.",
+        "Nota: Las áreas sombreadas corresponden a cifras observadas.",
+        "Source: INEGI for observed figures and Banco de México for forecasts.",
+        "de Mercado Laboral (U-NAIRU) Puntos porcentuales",
+    ]
+    rows = segment_document(_banxico("\n\n".join([_BX_PROSE, *remnants, _BX_PROSE])))
+    assert [r["seg_type"] for r in rows] == ["text", *["caption"] * 5, "text"]
+    # The same lines in another bank's document are left to the general rules.
+    other = segment_document(_doc(text=f"{_BX_PROSE}\n\n{remnants[2]}"))
+    assert [r["seg_type"] for r in other] == ["text", "text"]
+    # A sentence that mentions a unit is prose.
+    prose = (
+        "La inflación subyacente anual aumentó de 3.10 a 3.29 por ciento en el periodo referido."
+    )
+    assert [r["seg_type"] for r in segment_document(_banxico(prose))] == ["text"]
+
+
+def test_banxico_letter_spaced_tables_titles_and_section_headings():
+    spaced = "S e r v ic e s H o u s in g E d u c a tio n ( tu itio n s ) O th e r s e r v ic e s"
+    garbled = "E n e r g éy taicn od s g yo Tv ea r nifma se An tu- ta . up toh ro Gr ioz eb die pr"
+    parts = [
+        "Minuta número 45 Reunión de la Junta de Gobierno del Banco de México, con motivo de la",
+        "decisión de política monetaria anunciada el 11 de agosto de 2016",
+        "1.1 Lugar: Reunión celebrada por enlaces virtuales.",
+        "2.2. Política monetaria y mercados financieros internacionales",
+        _BX_PROSE,
+        spaced,
+        garbled,
+        "Lo anterior en un entorno de fortaleza en cuanto al crecimiento de la productividad.",
+    ]
+    rows = segment_document(_banxico("\n\n".join(parts)))
+    kinds = [(r["seg_type"], r["text"][:12]) for r in rows]
+    assert [k for k, _ in kinds if k == "text"] == ["text", "text"]
+    by_text = {r["text"]: r for r in rows}
+    assert by_text[spaced]["seg_type"] == by_text[garbled]["seg_type"] == "table"
+    assert (
+        by_text["Política monetaria y mercados financieros internacionales"]["seg_type"]
+        == "heading"
+    )
+    assert (
+        by_text[_BX_PROSE]["heading"] == "Política monetaria y mercados financieros internacionales"
+    )
+    assert by_text["1.1 Lugar: Reunión celebrada por enlaces virtuales."]["seg_type"] == "admin"
+    assert rows[0]["seg_type"] == rows[1]["seg_type"] == "heading"
+
+
+def test_banxico_footnotes_name_lines_and_table_rows():
+    parts = [
+        _BX_PROSE,
+        "3/ Ver Nota Metodológica sobre el proceso de ajuste estacional.",
+        "Jonathan Ernest Heath-Constable, Deputy Governor.",
+        "• Eduardo Magallón, Alternate Secretary of the Governing Board.",
+        "Energy products 1st fortnight April 2021 May 2021 June 2021 6.08 5.89 6.02",
+        "S",
+    ]
+    rows = segment_document(_banxico("\n\n".join(parts)))
+    assert [r["seg_type"] for r in rows] == [
+        "text", "caption", "attendance", "attendance", "table", "fragment",
+    ]  # fmt: skip
+    # The document title is a heading but is not carried as the section heading.
+    title = "Minuta número 45 Reunión de la Junta de Gobierno del Banco de México, con motivo de la"
+    rows = segment_document(_banxico(f"{title}\n\n{_BX_PROSE}"))
+    assert rows[0]["seg_type"] == "heading" and rows[1]["heading"] == ""

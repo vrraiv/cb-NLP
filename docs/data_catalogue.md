@@ -431,7 +431,7 @@ Maps each `doc_subtype` to a role that is comparable across banks (`src/cb_nlp/n
 |---|---|
 | `segment_id` | `{doc_id}_p{paragraph}_s{sentence}` |
 | `char_start`, `char_end` | Offsets into `documents.text`; the slice reproduces `text` exactly |
-| `seg_type` | `text`, `heading`, `attendance`, `vote`, `admin`, `footnote`, `table`, `fragment` |
+| `seg_type` | `text`, `heading`, `attendance`, `vote`, `admin`, `footnote`, `table`, `caption`, `fragment` |
 | `heading` | Nearest heading above the sentence |
 | `doc_role`, `role_rank`, `canonical`, `in_scope_v1` | From `doc_roles`; role is per sentence for BoE |
 | `speaker_role` | Press conferences only: `official`, `journalist`, `moderator`, `unknown` |
@@ -442,14 +442,14 @@ Maps each `doc_subtype` to a role that is comparable across banks (`src/cb_nlp/n
 | | Sentences |
 |---|---:|
 | All | 433,696 |
-| Labelable | 342,602 |
-| Labelable, statements and minutes | 261,918 (decision 39,340; deliberation 222,578) |
-| of which canonical documents | 213,538 |
-| of which Spanish | 44,733 (8,923 in canonical documents) |
+| Labelable | 340,772 |
+| Labelable, statements and minutes | 260,088 (decision 38,970; deliberation 221,118) |
+| of which canonical documents | 212,583 |
+| of which Spanish | 43,646 (8,711 in canonical documents) |
 | Among the WCB hand labels (exclude from evaluation) | 6,950 |
 
 - **Share of prose.** In statements and minutes, 96% of characters are in `text` segments. By
-  sentence count: text 88%, headings 5%, attendance 3%, tables 1.5%, the rest under 1% each.
+  sentence count: text 87%, headings 6%, attendance 4%, tables 1.4%, the rest under 1% each.
 - **Agreement with the WCB splitter.** WCB sentences from 2015 on that reappear verbatim (case
   and punctuation ignored) in our segments: BoC 100%, RBA 100%, ECB 99%, BoE 94%, Fed 94%,
   SNB 94%, Banxico 91%, BoJ 89%, RBI 81%. Bank of Korea is 4% because WCB used the full
@@ -467,12 +467,31 @@ Trailers and name lines:
 - **Person and post.** A line that is one name and a post ("Dr. X Y, Subgobernador.") is
   `attendance`: 1,010 lines in Banco de México minutes, Spanish and English.
 
+- **Banco de México non-prose** (`segments._banxico_kind`, 2026-12-06). The general rules
+  read these lines as prose, so Banco de México documents get rules of their own. They change
+  `seg_type` on 3,997 segments, take 1,830 sentences out of the labelable set (955 of them in
+  canonical documents) and add none. No other bank's rows change.
+
+  | Kind of line | New `seg_type` | Segments | Were labelable |
+  |---|---|---:|---:|
+  | Caption remnant: unit line ("Variaciones porcentuales trimestrales, a. e."), tail of a wrapped title, "Nota:", "Fuente:", footnote ("3/ Ver Nota Metodológica ...") | `caption` | 1,768 | 690 |
+  | The two lines of the document title; a section title after its number ("2.2.1.") | `heading` | 1,470 | 691 |
+  | Place and date lines ("Fecha de la sesión de la Junta de Gobierno: ...") | `admin` | 330 | 228 |
+  | Letter-spaced text from rotated or overprinted tables ("S e r v ic e s H o u s in g"); a row that ends in three or more numbers | `table` | 199 | 97 |
+  | Name and post with a hyphenated surname ("Jonathan Ernest Heath-Constable, Deputy Governor.") | `attendance` | 128 | 124 |
+  | Single letters of a rotated table that had counted as headings ("S", "1 u") | `fragment` | 102 | 0 |
+
+  `heading` changes on 31,883 Banco de México sentences: they now carry their section title
+  ("Política monetaria y mercados financieros internacionales") where they carried "ANEXO",
+  a chart title or a stray letter. The document title is a `heading` but is not carried. In
+  the statements that hold a forecast table, no labelable sentence is left between the first
+  and last row of the table.
+
 Known limits of this version:
 
-- Banco de México minutes: chart and table titles are removed at ingest, but at least 1,334
-  captions leave a remnant (a unit line or the tail of a wrapped title); 355 remnants are
-  labelable. Six English statements of 2021 to 2023 have a rotated forecast table that
-  extracts as letter-spaced fragments.
+- Banco de México: a few dozen labelable sentences are still cut off or garbled by the PDF
+  layout (a sentence that stops at a column break, three rows of an overprinted table).
+  The Spanish minutes from 2021 lose the "ti" ligature in their title line ("polí ca").
 - RBI endnotes after the "Press Release:" line, Bank of Japan name lists after "Reference",
   and single closing sentences (ECB "The President of the ECB will comment...") still count
   as prose.
@@ -499,7 +518,7 @@ English machine translations of Spanish segments, made locally by two models. `s
 | Model | Rows | Covers | Code |
 |---|---:|---|---|
 | `facebook/nllb-200-distilled-600M` (CC-BY-NC-4.0, non-commercial), pinned revision | 45,919 | all Spanish prose | `src/cb_nlp/normalize/translate.py` |
-| `hf.co/tencent/Hy-MT2-7B-GGUF:Q4_K_M` (Apache-2.0), through Ollama | 8,923 | canonical, labelable sentences (version 1) | `src/cb_nlp/normalize/translate_ollama.py` |
+| `hf.co/tencent/Hy-MT2-7B-GGUF:Q4_K_M` (Apache-2.0), through Ollama | 8,923 | canonical sentences that were labelable when it ran; 8,711 still are | `src/cb_nlp/normalize/translate_ollama.py` |
 
 ```bash
 uv sync --extra transformers                             # PyTorch (GPU build) and transformers
@@ -531,7 +550,8 @@ uv run python -m cb_nlp.normalize.translate_ollama               # canonical, la
   `translated`, `text_en_raw` (the model's output), `model_name`, `suspect`.
 - **Which model.** For each segment `english_text` takes the first model in
   `translate.PREFERRED_MODELS` that has a usable translation: Hy-MT2, then NLLB. Result on the
-  current tables: 8,923 segments from Hy-MT2 (every canonical, labelable sentence), 36,980
+  current tables: 8,923 segments from Hy-MT2 (every canonical, labelable sentence and 212
+  lines since retagged as non-prose), 36,980
   from NLLB, 16 with no usable translation.
 - **Suspect translations.** `translate.suspect` rejects a translation that was cut at the
   length cap, is more than 1.5 times as long as the Spanish, uses EU legal wording where the
@@ -545,7 +565,8 @@ uv run python -m cb_nlp.normalize.translate_ollama               # canonical, la
   sentences that occur more than once got two different translations. The client unloads the
   model every 64 requests because Ollama's prompt cache otherwise grows to 8 GB of RAM, and
   it talks to `127.0.0.1`, not `localhost`, which costs 2 seconds per request on Windows.
-- **Comparison of the two models** on the 8,923 sentences both translated (2026-12-06; read
+- **Comparison of the two models** on the 8,923 sentences both translated, before 212 of
+  them were retagged as non-prose (2026-12-06; read
   by Claude, not by a person). Counts over all sentences:
 
   | Check | NLLB + glossary | Hy-MT2 |

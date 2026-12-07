@@ -20,8 +20,9 @@ your input or your work, **[later]** not needed for version 1.
 2. [x] **Bank of Canada information note**, Bank of England "Notes to Editors", and name lines
    in Banco de México minutes are no longer counted as prose. Sentence table rebuilt.
 3. [x] **Banco de México translation.** All 45,919 Spanish sentences are translated with
-   NLLB-200 (600M); the 8,923 canonical, labelable sentences are also translated with Hy-MT2
-   (7B, through Ollama), which keeps Banco de México's terms and is the one read for those
+   NLLB-200 (600M); the canonical, labelable sentences (8,711 after step 6) are also
+   translated with Hy-MT2 (7B, through Ollama), which keeps Banco de México's terms and is
+   the one read for those
    sentences. `english_text` falls back to NLLB elsewhere and skips 22 NLLB translations with
    invented or cut text. Comparison and error counts: "Comparison of the two models" in
    `docs/data_catalogue.md`. Known Hy-MT2 faults left: 3 sentences with "peso" as "weight",
@@ -30,9 +31,12 @@ your input or your work, **[later]** not needed for version 1.
    decision text; the special minutes are deliberation only.
 5. [x] **Banco de México chart and table titles.** Left out: a sample of 286 titles from 12
    minutes shows plain variable labels and units, no assessments. No re-parse.
-6. [ ] **[next] Banco de México caption remnants and rotated tables.** 355 labelable remnants
-   of chart captions in the minutes ("Annual percentage change, s. a."); six English statements
-   with a rotated forecast table. Tag them as non-prose in the sentence table.
+6. [x] **Banco de México caption remnants and rotated tables.** Caption remnants, notes,
+   source lines and footnotes are `caption`; letter-spaced table text is `table`; title lines
+   and numbered section titles are `heading`; place and date lines are `admin`; names with
+   hyphenated surnames are `attendance`. 1,830 sentences left the labelable set (955 in
+   canonical documents). Hand-sample item 94 is one of them (a "Source:" line): skip it.
+   Left: a few dozen sentences cut off at a column break.
 7. [ ] **Other trailers.** RBI endnotes, Bank of Japan name lists after "Reference", single
    closing sentences (ECB, SNB, BoE). Bank of Canada 2025-01-29 has two market notices glued
    on after the note.
