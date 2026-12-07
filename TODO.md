@@ -10,7 +10,7 @@ your input or your work, **[later]** not needed for version 1.
 
 - **Waiting on you:** hand labels on the sample (track B, step 2); the choice between a local
   zero-shot model and Claude-labelled data (track B, step 3).
-- **In progress:** nothing.
+- **In progress:** the labelling prompt and model choice (track B, step 6).
 - **Blocked:** the API labelling run and everything after it in track B.
 
 ## Track A: corpus and sentence table
@@ -75,19 +75,23 @@ your input or your work, **[later]** not needed for version 1.
    into these files, so the files are behind it. Nine corpus items need no label because
    they are not labelable in the sentence table: 2, 9, 44, 48, 55, 66, 75, 84, 94. The 6
    Spanish sentences (items 5, 18, 23, 42, 83, 95) are shown in translation.
-3. [ ] **[you] How to build the three unlabelled signals.** Decided: the signals include
-   direction. That rules out rules alone. Still to choose: a local zero-shot model, or
-   Claude-labelled training data followed by fine-tuning (recommended; needs an Anthropic API
-   key in `.env`, about $10 to $32 for 5,000 sentences).
+3. [x] **How to build the three unlabelled signals.** Claude-labelled training data followed
+   by fine-tuning (decided 2026-12-07); signals include direction.
 4. [x] **Stance model.** RoBERTa-base fine-tuned on the WCB labels, three models (one per
    published split) averaged and calibrated; every labelable sentence scored in
    `data/processed/segment_scores.parquet`. Stance macro-F1 0.719 on test, 0.677 on a bank
    left out of training (our ten banks). RBI is the weak case (calibration, movement over
    time). Details under `segment_scores` in `docs/data_catalogue.md`.
-5. [ ] **[next] Rules for subject and topic.** Word lists for domestic vs global and the six
-   topics, as a baseline and a pre-filter.
-6. [ ] **[next] Labelling prompt.** Turn the codebook into a model prompt and check that it
-   returns valid labels on a few sentences.
+5. [x] **Rules for subject and topic.** Word lists per bank and per topic in
+   `src/cb_nlp/classify/rules.py`; every labelable sentence in
+   `data/processed/segment_rules.parquet`. About three in four agree with the hand labels on
+   topic (to be confirmed on the labels still to come). Not safe as a filter that drops
+   sentences. Details under `segment_rules` in `docs/data_catalogue.md`.
+6. [ ] **[next] Labelling prompt.** The codebook as the system prompt, answers held to the
+   codebook's values by a JSON schema (`src/cb_nlp/classify/llm_label.py`). Next: label the
+   hand-labelled sentences with Opus 5.5, Sonnet 5.5 and Haiku 5.5, review the disagreements,
+   and choose the model for the labelling run. Credentials: `ant auth login` under WSL, read
+   from Windows through `ANTHROPIC_CONFIG_DIR`.
 7. [ ] **[blocked: steps 2, 3] Labelling run and agreement check.** Label the training sample;
    compare the model's labels with the hand labels.
 8. [ ] **[blocked: step 7] Fine-tune the assessment and risk classifiers.**

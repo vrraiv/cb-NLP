@@ -767,6 +767,53 @@ uv run --extra transformers python -m cb_nlp.classify.score                     
   stage 3). The 6,969 sentences that are WCB hand labels were in training; keep them out of
   any evaluation.
 
+### `segment_rules` (329,117 rows, one per labelable sentence)
+
+Codebook `subject` and `topic` from word lists (`src/cb_nlp/classify/rules.py`, rules version
+4), as a baseline for the classifiers to come. No `direction` and no `risk`: those depend on
+the sense of the sentence. Translated sentences are read in English.
+
+```bash
+uv run python -m cb_nlp.classify.rules
+```
+
+| Column | Meaning |
+|---|---|
+| `subject`, `topic` | Codebook values |
+| `n_inflation`, `n_activity`, `n_financial`, `n_labour`, `n_policy`, `n_other` | Terms of each topic found (each term counted once) |
+| `no_term` | No term of any topic: `topic` is `other` and `subject` `none` |
+| `own`, `foreign`, `other_central_bank` | Names found: the bank's own economy, any other economy or world market, another central bank |
+
+- **Topic** is the topic with the most terms; ties go to the codebook order (inflation,
+  activity, financial, labour, policy, other). Phrases that state a goal or name a publication
+  ("inflation target", "price stability", "Inflation Report") count for policy and their words
+  for nothing else. "Growth" after "wage", "credit", "employment" and the like does not count
+  for activity, and "prices" after "house", "asset", "share" and the like counts for
+  financial, not inflation.
+- **Subject**: `none` for the bank's own policy (topic policy, no other central bank named);
+  otherwise `both`, `global` or `domestic` from the names found, with a sentence that names no
+  economy taken as domestic. Each bank has its own list of names (country, demonym, currency,
+  the bank itself; the euro area and its member states for the ECB); abbreviations such as
+  "US" and "UK" are matched in capitals only.
+- **Canonical statements and minutes** (202,507 sentences): subject domestic 61%, none 20%,
+  global 14%, both 5%; topic activity 27%, inflation 24%, financial 21%, policy 12%, other
+  10%, labour 5%. Share global or both, by bank: Bank of Korea 32%, SNB and Banxico 26%,
+  BoC and RBA 24% to 25%, BoJ 22%, BoE 18%, RBI 14%, ECB 13%, Fed 12%, Norges Bank 11%.
+- **Against the hand labels.** On the first 56 hand-labelled sentences, the first version
+  agreed on topic in 62% and on subject in 75% (standard error 0.06). Those 56 then guided the
+  changes, so the final version's 77% and 70% on them overstate it; the hand labels still to
+  come are the fair test. The disagreements are mostly the main clause: a word count cannot
+  tell that "despite strong hiring, inflation eased" is about inflation, nor that a sentence
+  naming no economy is about the foreign one of the paragraph before.
+- **As a pre-filter it is not safe.** 8.8% of canonical statement and minutes sentences have no
+  term of any topic. Read in a sample of 40 of them, 14 assess a variable that the sentence
+  itself names ("Funding for firms generally remained readily available.", "Consumer
+  uncertainty had come down") and 9 more assess something named only in the sentence before.
+  Dropping them would lose about 5% of the sentences that carry an assessment. Use the flag
+  to order work, not to drop sentences.
+- **Bilateral exchange rates** that name the bank's own currency and another are `both`; the
+  codebook makes them `domestic`.
+
 ### `policy_decisions` (1,034 rows, one per meeting) and `policy_rates` (54,162 daily rows)
 
 The outcome of each meeting: `rate_before`, `rate_after`, `change_bp`, `action` (cut / hold /

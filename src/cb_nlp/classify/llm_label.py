@@ -1,0 +1,297 @@
+"""Label sentences by the codebook with Claude (track B, step 6).
+
+    uv run python -m cb_nlp.classify.llm_label --dry-run              # the prompt; no request
+    uv run --extra llm python -m cb_nlp.classify.llm_label --hand-sample 10 --labels labels.json
+
+Prompt. The system prompt is the labelling codebook itself (``docs/labelling_codebook.md``,
+from "Unit" through "Choices made", and the clarifications), read when the prompt is built, so
+the model and the person labelling read the same rules. It is identical for every sentence
+and is cached. The user message gives one sentence with the sentences before and after it,
+the bank (and so whose economy is "domestic"), the kind of document and its date.
+
+Answer. The response must match a JSON schema whose fields take only the codebook's values,
+so every answer is a valid label. :func:`violations` then lists the codebook's consistency
+rules that an answer breaks (a risk with no ``risk_to``, a direction on a policy sentence).
+
+Credentials. ``anthropic.Anthropic()`` with no arguments: ``ANTHROPIC_API_KEY`` or the profile
+written by ``ant auth login``. A profile signed in under WSL is found from Windows by setting
+``ANTHROPIC_CONFIG_DIR`` to its folder (for example ``//wsl.localhost/Ubuntu/home/<user>/.config/anthropic``).
+No key is read or stored by this module.
+
+Every request is billed to the Anthropic organisation of that credential; :func:`cost` prices
+the token counts each response reports.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import time
+from pathlib import Path
+
+import pandas as pd
+
+from cb_nlp.paths import ROOT
+
+CODEBOOK = ROOT / "docs" / "labelling_codebook.md"
+OUT_DIR = ROOT / "data" / "labels" / "llm"
+MODEL = "claude-opus-5-5"
+EFFORT = "medium"
+MAX_TOKENS = 4000  # thinking counts toward it
+
+FIELDS: dict[str, tuple[str, ...]] = {
+    "subject": ("domestic", "global", "both", "none"),
+    "topic": ("activity", "labour", "inflation", "financial", "policy", "other"),
+    "direction": ("stronger", "weaker", "unchanged", "mixed", "none"),
+    "risk": ("none", "upside", "downside", "balanced", "unspecified"),
+    "risk_to": ("", "activity", "labour", "inflation", "financial", "other"),
+}
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        **{name: {"type": "string", "enum": list(values)} for name, values in FIELDS.items()},
+        "unsure": {"type": "boolean"},
+        "note": {"type": "string"},
+    },
+    "required": [*FIELDS, "unsure", "note"],
+    "additionalProperties": False,
+}
+# US dollars per million tokens: input, output, cache read, 5-minute cache write.
+PRICES = {
+    "claude-opus-5-5": (4.0, 20.0, 0.20, 5.0),
+    "claude-sonnet-5-5": (2.0, 10.0, 0.10, 2.5),
+    "claude-haiku-5-5": (0.10, 0.50, 0.01, 0.125),
+}
+BANKS = {
+    "fed": ("Federal Reserve", "the United States"),
+    "ecb": ("European Central Bank", "the euro area and its member states"),
+    "boe": ("Bank of England", "the United Kingdom"),
+    "boj": ("Bank of Japan", "Japan"),
+    "boc": ("Bank of Canada", "Canada"),
+    "rba": ("Reserve Bank of Australia", "Australia"),
+    "snb": ("Swiss National Bank", "Switzerland"),
+    "norges": ("Norges Bank", "Norway"),
+    "bok": ("Bank of Korea", "Korea"),
+    "rbi": ("Reserve Bank of India", "India"),
+    "banxico": ("Banco de México", "Mexico"),
+}
+_SECTIONS = ("Unit", "Fields", "Rules of precedence", "Worked examples", "Choices made",
+             "Clarifications within 0.2")  # fmt: skip
+
+INSTRUCTIONS = """\
+You label sentences from central bank communications (policy statements, minutes, press \
+conferences, speeches) by the codebook below. The codebook is the only authority: where your \
+own reading of a sentence and the codebook differ, follow the codebook.
+
+For each sentence you are given the bank, so you know whose economy is "domestic", the kind \
+of document, its date, and the sentences immediately before and after. Label the sentence \
+marked SENTENCE only. Use its neighbours only to resolve what it refers to.
+
+Answer with the five labels, `unsure` (true when you would not defend the labels), and \
+`note`: one short sentence when something about the sentence should be flagged (it is not \
+prose, it is a journalist's question, the labels hinge on a rule you had to choose between), \
+otherwise an empty string. `risk_to` is the empty string when `risk` is `none`.
+
+The codebook follows.
+"""
+
+
+def codebook_text(path: Path = CODEBOOK) -> tuple[str, str]:
+    """``(the codebook sections used in the prompt, its version)``."""
+    text = path.read_text(encoding="utf-8")
+    version = re.search(r"Version \*\*([\d.]+)\*\*", text)
+    parts = re.split(r"(?m)^## ", text)
+    keep = [p for p in parts[1:] if p.split("\n", 1)[0].strip() in _SECTIONS]
+    missing = set(_SECTIONS) - {p.split("\n", 1)[0].strip() for p in keep}
+    if missing:
+        raise ValueError(f"codebook sections not found: {sorted(missing)}")
+    return "".join("## " + p for p in keep).strip() + "\n", version.group(1) if version else "?"
+
+
+def system_prompt(path: Path = CODEBOOK) -> tuple[list[dict], str, str]:
+    """``(system blocks, codebook version, prompt hash)``. The codebook block is cached."""
+    book, version = codebook_text(path)
+    blocks = [
+        {"type": "text", "text": INSTRUCTIONS},
+        {"type": "text", "text": book, "cache_control": {"type": "ephemeral"}},
+    ]
+    digest = hashlib.sha256(
+        (INSTRUCTIONS + book + json.dumps(SCHEMA, sort_keys=True)).encode()
+    ).hexdigest()
+    return blocks, version, digest[:12]
+
+
+def user_message(row: dict) -> str:
+    """One sentence in context. ``row`` needs bank, doc_subtype, release_date, text and,
+    optionally, context_before, context_after, heading and translated."""
+    name, economy = BANKS[row["bank"]]
+    lines = [
+        f"Bank: {name} (domestic means {economy})",
+        f"Document: {str(row.get('doc_subtype', '')).replace('_', ' ')} ({str(row.get('doc_role', '')).replace('_', ' ')}), released {row.get('release_date', '')}",
+    ]
+    if row.get("translated"):
+        lines.append("The text is an English machine translation of the Spanish original.")
+    if row.get("heading"):
+        lines.append(f"Section heading: {row['heading']}")
+    lines.append(f"Sentence before: {row.get('context_before') or '(none)'}")
+    lines.append(f"SENTENCE: {row['text']}")
+    lines.append(f"Sentence after: {row.get('context_after') or '(none)'}")
+    return "\n".join(lines)
+
+
+def request_params(
+    row: dict, system: list[dict], *, model: str = MODEL, effort: str = EFFORT
+) -> dict:
+    """Arguments for ``client.messages.create`` (and for one request of a batch)."""
+    return {
+        "model": model,
+        "max_tokens": MAX_TOKENS,
+        "system": system,
+        "messages": [{"role": "user", "content": user_message(row)}],
+        "output_config": {"effort": effort, "format": {"type": "json_schema", "schema": SCHEMA}},
+    }
+
+
+def violations(label: dict) -> list[str]:
+    """The codebook's consistency rules that ``label`` breaks."""
+    out = []
+    if label["risk"] == "none" and label["risk_to"]:
+        out.append("risk_to without a risk")
+    if label["risk"] != "none" and not label["risk_to"]:
+        out.append("risk without risk_to")
+    if label["topic"] in ("policy", "other") and label["direction"] != "none":
+        out.append("direction on a policy or other sentence")
+    return out
+
+
+def parse(message) -> dict:
+    """The label in a response, with the response's bookkeeping."""
+    usage = message.usage
+    found = {
+        "stop_reason": message.stop_reason,
+        "request_id": getattr(message, "_request_id", None),
+        "input_tokens": usage.input_tokens,
+        "output_tokens": usage.output_tokens,
+        "cache_read_tokens": getattr(usage, "cache_read_input_tokens", 0) or 0,
+        "cache_write_tokens": getattr(usage, "cache_creation_input_tokens", 0) or 0,
+    }
+    if message.stop_reason != "end_turn":
+        return {**found, "error": f"stopped: {message.stop_reason}"}
+    text = next((b.text for b in message.content if b.type == "text"), "")
+    label = json.loads(text)
+    return {**found, **label, "violations": "; ".join(violations(label))}
+
+
+def cost(rows: pd.DataFrame, model: str = MODEL, batch: bool = False) -> float:
+    """US dollars for the token counts in ``rows`` (half price in a batch)."""
+    p_in, p_out, p_read, p_write = PRICES[model]
+    total = (rows["input_tokens"].sum() * p_in + rows["output_tokens"].sum() * p_out
+             + rows["cache_read_tokens"].sum() * p_read + rows["cache_write_tokens"].sum() * p_write) / 1e6  # fmt: skip
+    return total * (0.5 if batch else 1.0)
+
+
+def hand_sample(labels_path: Path | None = None) -> pd.DataFrame:
+    """The hand-sample sentences (all three files) with their English and, where given, the
+    hand labels (a JSON list of ``{"item", "subject", "topic", ...}``)."""
+    labels_dir = ROOT / "data" / "labels"
+    frames = [pd.read_csv(labels_dir / f, dtype=str).fillna("") for f in
+              ("hand_sample_v0.2.csv", "hand_sample_v0.2_speeches.csv", "hand_sample_v0.2_speeches_outlook.csv")]  # fmt: skip
+    rows = pd.concat(frames, ignore_index=True)
+    rows = rows.drop(columns=[c for c in (*FIELDS, "unsure", "comment") if c in rows.columns])
+    rows["item"] = rows["item"].astype(int)
+    rows["release_date"] = pd.to_datetime(rows["release_date"], format="mixed").dt.date.astype(str)
+    tr = pd.read_csv(labels_dir / "hand_sample_v0.2_translations.csv", dtype=str)
+    english = dict(zip(tr["item"].astype(int), tr["text_en"], strict=True))
+    rows["translated"] = rows["item"].isin(english)
+    rows["text"] = [english.get(i, t) for i, t in zip(rows["item"], rows["text"], strict=True)]
+    if labels_path is not None:
+        hand = pd.DataFrame(json.loads(Path(labels_path).read_text(encoding="utf-8")))
+        hand = hand.rename(columns={c: f"hand_{c}" for c in hand.columns if c != "item"})
+        rows = rows.merge(hand, on="item", how="left")
+    return rows
+
+
+def label_rows(
+    rows: pd.DataFrame, *, model: str = MODEL, effort: str = EFFORT, client=None, log=print
+) -> pd.DataFrame:
+    """Label each row with one request (for small runs; a large run goes through a batch)."""
+    if client is None:
+        import anthropic
+
+        client = anthropic.Anthropic()
+    system, version, digest = system_prompt()
+    out = []
+    for row in rows.to_dict("records"):
+        started = time.time()
+        message = client.messages.create(**request_params(row, system, model=model, effort=effort))
+        found = parse(message)
+        out.append({"item": row.get("item"), "segment_id": row.get("segment_id"), **found,
+                    "seconds": round(time.time() - started, 1)})  # fmt: skip
+        log(
+            f"  {row.get('item')}: "
+            + (found.get("error") or " / ".join(str(found[f]) for f in FIELDS))
+        )
+    frame = pd.DataFrame(out)
+    frame["model"], frame["effort"], frame["codebook_version"], frame["prompt"] = (
+        model,
+        effort,
+        version,
+        digest,
+    )
+    return frame
+
+
+def agreement(rows: pd.DataFrame, labelled: pd.DataFrame) -> pd.DataFrame:
+    """Share of items where the model's field equals the hand label, per field."""
+    both = rows.merge(labelled, on="item")
+    out = {}
+    for field in FIELDS:
+        hand = f"hand_{field}"
+        if hand in both:
+            keep = both[hand].fillna("").ne("") | (field == "risk_to")
+            sub = both[keep & both["hand_subject"].fillna("").ne("")]
+            out[field] = {
+                "n": len(sub),
+                "agree": float((sub[field].fillna("") == sub[hand].fillna("")).mean()),
+            }
+    return pd.DataFrame(out).T
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--dry-run", action="store_true", help="print the prompt; send nothing")
+    parser.add_argument("--hand-sample", type=int, help="label this many hand-labelled items")
+    parser.add_argument("--labels", type=Path, help="JSON list of hand labels to compare with")
+    parser.add_argument("--model", default=MODEL, choices=sorted(PRICES))
+    parser.add_argument("--effort", default=EFFORT, choices=("low", "medium", "high"))
+    args = parser.parse_args(argv)
+
+    system, version, digest = system_prompt()
+    rows = hand_sample(args.labels)
+    if args.dry_run:
+        chars = sum(len(b["text"]) for b in system)
+        print(f"codebook {version}, prompt {digest}: system prompt {chars:,} characters "
+              f"(about {chars // 4:,} tokens, cached after the first request)")  # fmt: skip
+        print("--- first user message ---")
+        print(user_message(rows.iloc[0].to_dict()))
+        return 0
+    if args.hand_sample:
+        pool = rows[rows["hand_subject"].fillna("").ne("")] if "hand_subject" in rows else rows
+        pool = pool.head(args.hand_sample)
+        print(f"{len(pool)} sentences; {args.model}, effort {args.effort}; codebook {version}")
+        found = label_rows(pool, model=args.model, effort=args.effort)
+        OUT_DIR.mkdir(parents=True, exist_ok=True)
+        path = OUT_DIR / f"hand_sample__{args.model}__{args.effort}__{digest}.parquet"
+        found.to_parquet(path, index=False)
+        print(f"wrote {path}; cost ${cost(found, args.model):.3f}")
+        if "violations" in found:
+            print("rule violations:", int(found["violations"].fillna("").ne("").sum()))
+        if args.labels:
+            print(agreement(found, pool).to_string())
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
