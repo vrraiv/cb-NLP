@@ -181,3 +181,43 @@ def test_submit_collect_parts_and_compare_with_a_fake_client(tmp_path):
     table = ll.compare(found, other)
     assert table.loc["topic", "n"] == 8 and table.loc["topic", "agree"] == 7 / 8
     assert table.loc["subject", "agree"] == 1.0
+
+
+def test_final_labels_take_the_second_model_where_the_first_was_unsure(tmp_path):
+    run = tmp_path / "run"
+    first = pd.DataFrame(
+        [
+            {"segment_id": "a", **GOOD, "unsure": False, "codebook_version": "0.2", "prompt": "p"},
+            {"segment_id": "b", **GOOD, "unsure": True, "codebook_version": "0.2", "prompt": "p"},
+            {"segment_id": "c", **GOOD, "unsure": True, "codebook_version": "0.2", "prompt": "p"},
+        ]
+    )
+    second = pd.DataFrame(
+        [{"segment_id": s, **GOOD, "topic": "activity", "unsure": False} for s in ("a", "b")]
+    )
+    for model, frame in (("claude-haiku-5-5", first), ("claude-opus-5-5", second)):
+        folder = run / model / "main"
+        folder.mkdir(parents=True)
+        (folder / "batch.json").write_text("{}")
+        frame.to_parquet(folder / "labels.parquet")
+    out = ll.final_labels(run, "claude-haiku-5-5", "claude-opus-5-5").set_index("segment_id")
+    # a: first was sure; b: first unsure and second labelled it; c: first unsure, no second label.
+    assert out["source"].to_dict() == {
+        "a": "claude-haiku-5-5",
+        "b": "claude-opus-5-5",
+        "c": "claude-haiku-5-5",
+    }
+    assert out.loc["b", "topic"] == "activity" and out.loc["a", "topic"] == "inflation"
+    assert out.loc["a", "topic_opus"] == "activity" and pd.isna(out.loc["c", "topic_opus"])
+    sample = pd.DataFrame(
+        {
+            "segment_id": list("abc"),
+            "bank": "fed",
+            "doc_role": "decision_text",
+            "weight": 2.0,
+            "text": "x",
+        }
+    )
+    sample.to_parquet(run / "sample.parquet")
+    csv = ll.export(run, out.reset_index(), tmp_path / "labels.csv")
+    assert len(csv) == 3 and (tmp_path / "labels.csv").exists() and csv["weight"].eq(2.0).all()

@@ -1,0 +1,9 @@
+{
+ "batch_id": "msgbatch_01U4UvNnP6q27tZRfTfU7pHW",
+ "model": "claude-opus-5-5",
+ "effort": "medium",
+ "codebook_version": "0.2",
+ "prompt": "c0e7dc9d81cd",
+ "n": 500,
+ "created": "2026-12-07T15:05:23"
+}

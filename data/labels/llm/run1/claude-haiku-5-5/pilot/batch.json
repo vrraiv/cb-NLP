@@ -1,0 +1,9 @@
+{
+ "batch_id": "msgbatch_017J5vXzLQqL1Ss6RDvfr7Pe",
+ "model": "claude-haiku-5-5",
+ "effort": "medium",
+ "codebook_version": "0.2",
+ "prompt": "c0e7dc9d81cd",
+ "n": 200,
+ "created": "2026-12-07T15:02:09"
+}

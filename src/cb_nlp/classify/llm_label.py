@@ -414,6 +414,43 @@ def compare(a: pd.DataFrame, b: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame({"agree": out, "n": len(both)})
 
 
+def final_labels(run: Path, first: str, second: str, client=None) -> pd.DataFrame:
+    """One label per sentence: ``second``'s answer where ``first`` was unsure and ``second``
+    labelled the sentence, ``first``'s everywhere else. ``source`` says which; the five fields of
+    each model are kept as ``<field>_<model>`` for audits."""
+    a, _ = model_labels(run, first, client)
+    b, _ = model_labels(run, second, client)
+    ok = lambda f: f[f["error"].isna()] if "error" in f else f
+    a, b = ok(a), ok(b)
+    keep = [*FIELDS, "unsure", "note"]
+    short = lambda m: m.replace("claude-", "").split("-")[0]
+    both = a[["segment_id", *keep, "codebook_version", "prompt"]].merge(
+        b[["segment_id", *keep]], on="segment_id", how="left", suffixes=("", "_b")
+    )
+    use_b = both["unsure"].astype(bool) & both["subject_b"].notna()
+    out = pd.DataFrame({"segment_id": both["segment_id"]})
+    for f in keep:
+        out[f] = both[f].where(~use_b, both[f"{f}_b"])
+    out["source"] = [second if x else first for x in use_b]
+    for f in FIELDS:
+        out[f"{f}_{short(first)}"] = both[f]
+        out[f"{f}_{short(second)}"] = both[f"{f}_b"]
+    out["codebook_version"], out["prompt"] = both["codebook_version"], both["prompt"]
+    return out
+
+
+def export(run: Path, labels: pd.DataFrame, path: Path) -> pd.DataFrame:
+    """The final labels with the sentence, its keys and its weight, as a CSV for the repository."""
+    sample = pd.read_parquet(run / "sample.parquet")
+    cols = ["segment_id", "doc_sha256", "char_start", "char_end", "bank", "doc_subtype", "doc_role",
+            "release_date", "translated", "weight", "text"]  # fmt: skip
+    out = sample[[c for c in cols if c in sample]].merge(labels, on="segment_id", how="inner")
+    out = out.sort_values(["bank", "doc_role", "segment_id"]).reset_index(drop=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    out.to_csv(path, index=False, encoding="utf-8")
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--dry-run", action="store_true", help="print the prompt; send nothing")
@@ -422,7 +459,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", default=MODEL, choices=sorted(PRICES))
     parser.add_argument("--effort", default=EFFORT, choices=("low", "medium", "high"))
     parser.add_argument("--draw", type=int, help="draw this many sentences into the run folder")
-    parser.add_argument("--submit", help="send part of the drawn sample: first:K, random:K or rest")
+    parser.add_argument(
+        "--submit", help="send part of the drawn sample: first:K, random:K, rest, or unsure:MODEL"
+    )
     parser.add_argument(
         "--part", default="main", help="name of the part (a folder under the model)"
     )
@@ -431,6 +470,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--compare", nargs=2, metavar="MODEL", help="agreement of two models in the run"
+    )
+    parser.add_argument(
+        "--export",
+        nargs=2,
+        metavar="MODEL",
+        help="final labels: the first model, the second where it was unsure",
+    )
+    parser.add_argument(
+        "--csv", type=Path, default=ROOT / "data" / "labels" / "llm_labels_run1.csv"
     )
     parser.add_argument(
         "--run", type=Path, default=OUT_DIR / "run1", help="folder of the labelling run"
@@ -457,7 +505,12 @@ def main(argv: list[str] | None = None) -> int:
         for folder in (args.run / args.model).glob("*/"):
             if (folder / "sample.parquet").exists():
                 sent |= set(pd.read_parquet(folder / "sample.parquet")["segment_id"])
-        part = take(rows, args.submit, done=sent)
+        if args.submit.startswith("unsure:"):
+            other, _ = model_labels(args.run, args.submit.split(":", 1)[1])
+            unsure = set(other.loc[other["unsure"].fillna(False).astype(bool), "segment_id"])
+            part = rows[rows["segment_id"].isin(unsure) & ~rows["segment_id"].isin(sent)]
+        else:
+            part = take(rows, args.submit, done=sent)
         if (args.run / args.model / args.part / "batch.json").exists():
             raise SystemExit(
                 f"part {args.part} of {args.model} exists already; choose another --part"
@@ -477,6 +530,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{args.model}: {int(ok.sum()):,} labelled, {int((~ok).sum()):,} failed, {running} part(s) running; "
               f"codebook read from cache in {cached:.0%} of requests; cost ${cost(found[ok], args.model, batch=True):.2f}")  # fmt: skip
         print("rule violations:", int(found.loc[ok, "violations"].fillna("").ne("").sum()))
+        return 0
+    if args.export:
+        labels = final_labels(args.run, *args.export)
+        out = export(args.run, labels, args.csv)
+        print(f"{len(out):,} sentences -> {args.csv}")
+        print(out["source"].value_counts().to_string())
         return 0
     if args.compare:
         a, _ = model_labels(args.run, args.compare[0])

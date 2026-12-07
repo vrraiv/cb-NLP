@@ -6,11 +6,11 @@ should be done. Details for each bank are in `data/ingest_findings.md` (local, n
 Marks: **[next]** can start now, **[blocked: ...]** waits on the thing named, **[you]** needs
 your input or your work, **[later]** not needed for version 1.
 
-## Where things stand (2026-12-06)
+## Where things stand (2026-12-07)
 
 - **Waiting on you:** hand labels on the sample (track B, step 2).
-- **In progress:** the labelling prompt and model choice (track B, step 6).
-- **Blocked:** the API labelling run and everything after it in track B.
+- **In progress:** nothing.
+- **Blocked:** the accuracy of the Claude labels waits on the blind hand labels (track B, steps 2 and 7).
 
 ## Track A: corpus and sentence table
 
@@ -85,20 +85,15 @@ your input or your work, **[later]** not needed for version 1.
    `data/processed/segment_rules.parquet`. About three in four agree with the hand labels on
    topic (to be confirmed on the labels still to come). Not safe as a filter that drops
    sentences. Details under `segment_rules` in `docs/data_catalogue.md`.
-6. [ ] **[next] Labelling prompt and run.** The codebook as the system prompt, answers held to
-   the codebook's values by a JSON schema (`src/cb_nlp/classify/llm_label.py`). On the first 56
-   hand labels the three models agreed with each other far more than with the hand labels;
-   Haiku 5.5 was as close to Opus 5.5 as Sonnet 5.5 was. Plan, approved 2026-12-07, to start
-   when the review of the 41 flagged items is done: the 5,000 sentences are drawn
-   (`data/labels/llm/run1/sample.parquet`); a pilot batch of 200 with Haiku to measure cache
-   hits and cost, then Haiku on the other 4,800, and Opus on a random 500 of them to measure
-   Haiku's agreement with Opus. Expected cost under $10.
-   `--submit first:200 --part pilot --model claude-haiku-5-5`, then `--submit rest --part
-   main`, then `--submit random:500 --part check --model claude-opus-5-5`; `--collect`,
-   `--compare claude-haiku-5-5 claude-opus-5-5`.
-7. [ ] **[blocked: steps 2, 3] Labelling run and agreement check.** Label the training sample;
-   compare the model's labels with the hand labels.
-8. [ ] **[blocked: step 7] Fine-tune the assessment and risk classifiers.**
+6. [x] **Labelling prompt and run.** 5,000 sentences labelled by the codebook
+   (`data/labels/llm_labels_run1.csv`): Haiku 5.5 on all, Opus 5.5 where Haiku was unsure and
+   on a random 500. Haiku and Opus agree on topic 0.94 and direction 0.90. Cost $6.08.
+   Details under `llm_labels_run1.csv` in `docs/data_catalogue.md`.
+7. [ ] **[blocked: step 2] Agreement check.** Compare the Claude labels with the hand labels
+   made blind; this is the accuracy of the training labels. Then audit about 100 Claude labels
+   drawn at random from the run.
+8. [ ] **[next] Fine-tune the assessment and risk classifiers** on the Claude labels; their
+   accuracy is reported once step 7 is done.
 9. [ ] **[blocked: steps 4, 8] Validation, then signals.** `docs/nlp_plan.md`, stages 3 and 4.
    Open decision for that stage: whether minutes released after the following meeting count
    toward that later meeting (this is the Bank of Japan minutes question; both the minutes and

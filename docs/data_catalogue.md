@@ -814,6 +814,62 @@ uv run python -m cb_nlp.classify.rules
 - **Bilateral exchange rates** that name the bank's own currency and another are `both`; the
   codebook makes them `domestic`.
 
+### `data/labels/llm_labels_run1.csv` (5,000 rows, Claude labels by the codebook)
+
+Training labels for the three signals the WCB labels do not cover (domestic economy, global
+economy, risk), made with `src/cb_nlp/classify/llm_label.py` on 2026-12-07 under codebook 0.2
+(prompt `c0e7dc9d81cd`). In git; the per-model answers and batch ids are in
+`data/labels/llm/run1/` (the `.parquet` files there are not in git).
+
+```bash
+uv run --extra llm python -m cb_nlp.classify.llm_label --draw 5000
+uv run --extra llm python -m cb_nlp.classify.llm_label --submit first:200 --part pilot --model claude-haiku-5-5
+uv run --extra llm python -m cb_nlp.classify.llm_label --submit rest --part main --model claude-haiku-5-5
+uv run --extra llm python -m cb_nlp.classify.llm_label --submit random:500 --part check --model claude-opus-5-5
+uv run --extra llm python -m cb_nlp.classify.llm_label --submit unsure:claude-haiku-5-5 --part unsure --model claude-opus-5-5
+uv run --extra llm python -m cb_nlp.classify.llm_label --collect --model claude-haiku-5-5
+uv run --extra llm python -m cb_nlp.classify.llm_label --export claude-haiku-5-5 claude-opus-5-5
+```
+
+Credentials come from `ant auth login` (run under WSL here, read from Windows by setting
+`ANTHROPIC_CONFIG_DIR` to `\wsl.localhost\Ubuntu\home\<user>\.config\anthropic`).
+
+| Column | Meaning |
+|---|---|
+| `segment_id`, `doc_sha256`, `char_start`, `char_end` | Keys into `segments` and `documents` |
+| `bank`, `doc_subtype`, `doc_role`, `release_date`, `translated`, `text` | The sentence as the model saw it (English; translated where the source is Spanish) |
+| `weight` | Sentences in the corpus that this one stands for (its stratum's size over its sample size) |
+| `subject`, `topic`, `direction`, `risk`, `risk_to` | The label |
+| `unsure`, `note` | The model's own flag and one-line note |
+| `source` | The model whose answer is the label |
+| `<field>_haiku`, `<field>_opus` | Each model's answer, for audits (Opus only where it labelled the sentence) |
+| `codebook_version`, `prompt` | Codebook and hash of the prompt |
+
+- **Sample.** Canonical statements and minutes of the 11 banks, 2015 to 2026; each bank and
+  document role gets a share proportional to the square root of its size (Banco de México
+  minutes 586 sentences, Bank of Korea decisions 105). The 143 hand-sample sentences are never
+  drawn. Seed 20261207.
+- **Prompt.** The codebook itself (sections Unit through Choices made, and the clarifications)
+  as a cached system prompt; one sentence per request with the sentences before and after, the
+  bank and the document; answers held by a JSON schema to the codebook's values.
+- **Models.** Claude Haiku 5.5 labelled all 5,000; Claude Opus 5.5 labelled a random 500 and
+  every sentence Haiku marked unsure (1,741 in all). The label is Opus's answer where Haiku was
+  unsure (1,393 sentences) and Haiku's elsewhere (3,607). Effort `medium`, Message Batches API.
+- **Agreement of the two models.** On the random 500: subject 0.94, topic 0.94, direction 0.90,
+  risk 0.96, all five fields 0.79 (standard error about 0.013). Where Haiku was sure: topic
+  0.96, direction 0.95, all five 0.88; where it was unsure: 0.88, 0.79, 0.57. Hence Opus on the
+  unsure ones. Agreement is not accuracy: both read the same codebook.
+- **Accuracy** is measured on the hand labels made without seeing a model's answer (`TODO.md`,
+  track B, step 2). On the first 56 hand labels, reviewed with the models' answers visible (so
+  an upper bound), the three models matched all five fields on 68% of sentences.
+- **Contents**, weighted to the corpus: subject domestic 55%, none 23%, global 17%, both 6%;
+  topic activity 25%, inflation 22%, policy 20%, financial 18%, other 9%, labour 7%; direction
+  none 42%, stronger 23%, weaker 20%, mixed 10%, unchanged 5%; risk none 88%, downside 5%,
+  unspecified 4%, upside 3%, balanced 0.5%. 961 labels are still marked unsure; no label breaks
+  the codebook's consistency rules.
+- **Cost**: $0.60 for Haiku, $5.05 for Opus, $6.08 with the tests on the hand sample. Every
+  request read the codebook from cache.
+
 ### `policy_decisions` (1,034 rows, one per meeting) and `policy_rates` (54,162 daily rows)
 
 The outcome of each meeting: `rate_before`, `rate_after`, `change_bp`, `action` (cut / hold /
