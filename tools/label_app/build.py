@@ -1,7 +1,20 @@
 import json, sys
+import glob
 from pathlib import Path
 import pandas as pd
 out_dir = Path(sys.argv[1])
+# Models' answers for the review view: only for items listed in the hand-label snapshot given as
+# the second argument (labelled before the models ran), so unlabelled items stay blind.
+review = {}
+if len(sys.argv) > 2:
+    before = {x["item"] for x in json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))}
+    for name, model in (("opus", "claude-opus-5-5"), ("sonnet", "claude-sonnet-5-5"), ("haiku", "claude-haiku-5-5")):
+        files = sorted(glob.glob(f"data/labels/llm/hand_sample__{model}__*.parquet"))
+        if not files:
+            continue
+        for r in pd.read_parquet(files[-1]).to_dict("records"):
+            if r["item"] in before and not r.get("error"):
+                review.setdefault(int(r["item"]), {})[name] = {k: r[k] or "" for k in ("subject", "topic", "direction", "risk", "risk_to", "note")}
 seg = pd.read_parquet("data/processed/segments.parquet", columns=["segment_id", "labelable", "seg_type", "section", "doc_role"]).set_index("segment_id")
 tr = pd.read_csv("data/labels/hand_sample_v0.2_translations.csv", dtype=str).set_index("item").text_en.to_dict()
 # English for the Spanish neighbours of a Spanish sentence, keyed by (doc_id, Spanish text)
@@ -26,7 +39,7 @@ for name, label in (("hand_sample_v0.2.csv", "Corpus (1 to 99)"), ("hand_sample_
             "item": int(r["item"]), "set": label, "bank": r["bank"], "bank_name": BANK.get(r["bank"], r["bank"].upper()),
             "kind": r["doc_subtype"].replace("_", " "), "date": date, "heading": r["heading"][:90],
             "before": r["context_before"], "text": r["text"], "after": r["context_after"],
-            "text_en": tr.get(r["item"], ""), "skip": skip,
+            "text_en": tr.get(r["item"], ""), "skip": skip, "models": review.get(int(r["item"])),
             "before_en": context_en.get((r["segment_id"].rsplit("_", 2)[0], r["context_before"]), "") if r["item"] in tr else "",
             "after_en": context_en.get((r["segment_id"].rsplit("_", 2)[0], r["context_after"]), "") if r["item"] in tr else "",
         })

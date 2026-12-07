@@ -62,6 +62,11 @@ select:focus-visible, textarea:focus-visible, button:focus-visible, summary:focu
 .check input { width: 22px; height: 22px; accent-color: var(--accent); }
 .check label { text-transform: none; letter-spacing: 0; font-size: 1rem; font-weight: 400; color: var(--ink); }
 .presets { display: flex; flex-wrap: wrap; gap: 8px; }
+.models { overflow-x: auto; }
+.models table { border-collapse: collapse; width: 100%; font-size: .9rem; font-variant-numeric: tabular-nums; }
+.models th, .models td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.models td.differs { background: var(--warn-bg); color: var(--warn); font-weight: 600; }
+.models .notes { margin: 8px 0 0; padding-left: 18px; font-size: .88rem; color: var(--muted); }
 button { border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 10px 14px; min-height: 46px; cursor: pointer; }
 button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
 button:disabled { opacity: .45; cursor: default; }
@@ -91,6 +96,7 @@ details ol { margin: 8px 0 0; padding-left: 20px; font-size: .9rem; color: var(-
   <div class="nav">
     <select id="jump" aria-label="Go to item"></select>
     <label for="todo-only"><input type="checkbox" id="todo-only" checked> Next skips labelled items</label>
+    <label for="review-only" id="review-label" hidden><input type="checkbox" id="review-only"> Next goes to items where a model differs from me</label>
   </div>
 
   <section class="card" aria-live="polite">
@@ -100,6 +106,12 @@ details ol { margin: 8px 0 0; padding-left: 20px; font-size: .9rem; color: var(-
     <p class="sentence" id="sentence"></p>
     <p class="ctx" id="after"></p>
     <details class="original" id="original" hidden><summary>Translated from Spanish. Show the original</summary><p id="original-text"></p></details>
+  </section>
+
+  <section class="card models" id="models" hidden>
+    <div class="meta"><b>Models' answers</b> (only for items you labelled before the model test; cells that differ from yours are marked)</div>
+    <div id="models-table"></div>
+    <ul class="notes" id="models-notes"></ul>
   </section>
 
   <section class="fields" id="fields">
@@ -155,7 +167,7 @@ details ol { margin: 8px 0 0; padding-left: 20px; font-size: .9rem; color: var(-
         Effect of policy: delete the policy words. If the sentence still says how the variable stands or moves, label the variable; if not, it is own policy.</li>
       <li>A risk sentence still gets subject and topic; direction is none unless it also describes a current state or recent change.</li>
       <li>Fiscal policy on its own: domestic, other.</li>
-      <li>History, theory and structural commentary: none, other, none, none.</li>
+      <li>History, theory and structural commentary: none, other, none, none. Except the financial system (stability, regulation, supervision, payment systems): domestic, financial, none.</li>
     </ol>
   </details>
 
@@ -252,8 +264,44 @@ details ol { margin: 8px 0 0; padding-left: 20px; font-size: .9rem; color: var(-
   function progress() {
     var need = ITEMS.filter(function (it) { return !it.skip; });
     var n = need.filter(function (it) { return done(String(it.item)); }).length;
-    $("progress").textContent = n + " of " + need.length + " labelled";
+    var review = ITEMS.filter(function (it) { return differs(String(it.item)); }).length;
+    $("progress").textContent = n + " of " + need.length + " labelled" + (review ? "; " + review + " to review" : "");
+    $("review-label").hidden = !ITEMS.some(function (it) { return it.models; });
     $("bar").style.width = (100 * n / need.length) + "%";
+  }
+
+  var MODEL_ORDER = ["opus", "sonnet", "haiku"];
+  function differs(id) {
+    var it = byId[id], l = get(id);
+    if (!it || !it.models) return false;
+    return MODEL_ORDER.some(function (m) { var a = it.models[m]; return a && FIELDS.some(function (f) { return (a[f] || "") !== (l[f] || ""); }); });
+  }
+  function renderModels(it) {
+    var box = $("models"), id = String(it.item), l = get(id);
+    box.hidden = !it.models;
+    if (!it.models) return;
+    var table = document.createElement("table"), head = document.createElement("tr");
+    ["", "You"].concat(MODEL_ORDER.filter(function (m) { return it.models[m]; }).map(function (m) { return m[0].toUpperCase() + m.slice(1); })).forEach(function (h) {
+      var th = document.createElement("th"); th.textContent = h; head.appendChild(th);
+    });
+    table.appendChild(head);
+    FIELDS.forEach(function (f) {
+      var tr = document.createElement("tr"), th = document.createElement("th"); th.textContent = f.replace("_", " "); tr.appendChild(th);
+      var you = document.createElement("td"); you.textContent = l[f] || "–"; tr.appendChild(you);
+      MODEL_ORDER.forEach(function (m) {
+        var a = it.models[m]; if (!a) return;
+        var td = document.createElement("td"); td.textContent = a[f] || "–";
+        if ((a[f] || "") !== (l[f] || "")) td.className = "differs";
+        tr.appendChild(td);
+      });
+      table.appendChild(tr);
+    });
+    $("models-table").textContent = ""; $("models-table").appendChild(table);
+    var notes = $("models-notes"); notes.textContent = "";
+    MODEL_ORDER.forEach(function (m) {
+      var a = it.models[m]; if (!a || !a.note) return;
+      var li = document.createElement("li"); li.textContent = m[0].toUpperCase() + m.slice(1) + ": " + a.note; notes.appendChild(li);
+    });
   }
 
   function render() {
@@ -277,7 +325,7 @@ details ol { margin: 8px 0 0; padding-left: 20px; font-size: .9rem; color: var(-
     $("f-unsure").checked = !!l.unsure;
     $("f-comment").value = l.comment || "";
     $("prev").disabled = current === 0;
-    refreshJump(); progress(); saveLocal();
+    renderModels(it); refreshJump(); progress(); saveLocal();
   }
 
   function change(patch) {
@@ -334,6 +382,10 @@ details ol { margin: 8px 0 0; padding-left: 20px; font-size: .9rem; color: var(-
 
   function go(i) { current = Math.max(0, Math.min(ITEMS.length - 1, i)); render(); window.scrollTo(0, 0); }
   function nextIndex(from) {
+    if ($("review-only").checked) {
+      for (var r = 1; r <= ITEMS.length; r++) { var j = (from + r) % ITEMS.length; if (differs(String(ITEMS[j].item))) return j; }
+      return from;
+    }
     if (!$("todo-only").checked) return Math.min(ITEMS.length - 1, from + 1);
     for (var k = 1; k <= ITEMS.length; k++) {
       var i = (from + k) % ITEMS.length, it = ITEMS[i];

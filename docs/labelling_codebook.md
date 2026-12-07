@@ -87,7 +87,10 @@ If the projected path and the revision disagree, use `mixed`.
   equity prices, higher volatility or capital outflows, the sentence is `weaker`, not `mixed`.
 - A safe-haven appreciation together with lower yields stays `mixed`.
 - Financial stability, bank capital, household debt and payment systems are `financial` with
-  `direction = none`, unless credit or funding conditions are assessed.
+  `direction = none`, unless credit or funding conditions are assessed. So are bank
+  regulation and supervision (capital rules, risk weights, compliance) and the bank's own
+  measures for payment and settlement systems: `subject` is the economy whose financial
+  system it is (usually `domestic`), not `none`, and rule 7 does not apply to them.
 
 ### 4. `risk`: does the sentence describe a risk
 
@@ -153,7 +156,8 @@ the segment filters need work.
 7. **Only the present situation, recent developments and the outlook are assessments.**
    History, theory, institutional and structural commentary (common in speeches) is
    `none` / `other` / `none` / `none`. Views attributed to members or staff are labelled
-   normally.
+   normally. Commentary on the financial system (stability, regulation, supervision,
+   payment systems) is the exception: it is `financial`, as set out under `direction`.
 
 ## Worked examples
 
@@ -223,6 +227,10 @@ Confirmed on 2026-12-06. Each is a judgement call where a different choice was d
 
 - 2026-12-07: the test for the effect of policy under rule 4. It changes no label of the
   worked examples.
+- 2026-12-07: financial stability, bank regulation and supervision, and payment systems are
+  `financial` (subject: whose financial system, usually `domestic`; direction `none`), not
+  `none` / `other` under rule 7. The three models read rule 7 for these; the hand labels
+  used `financial`.
 
 ## Label records
 

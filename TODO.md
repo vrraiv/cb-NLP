@@ -8,8 +8,7 @@ your input or your work, **[later]** not needed for version 1.
 
 ## Where things stand (2026-12-06)
 
-- **Waiting on you:** hand labels on the sample (track B, step 2); the choice between a local
-  zero-shot model and Claude-labelled data (track B, step 3).
+- **Waiting on you:** hand labels on the sample (track B, step 2).
 - **In progress:** the labelling prompt and model choice (track B, step 6).
 - **Blocked:** the API labelling run and everything after it in track B.
 
@@ -64,17 +63,16 @@ your input or your work, **[later]** not needed for version 1.
 ## Track B: labels and classifiers
 
 1. [x] **Codebook.** Version 0.2 (`docs/labelling_codebook.md`). No open points.
-2. [ ] **[you] Hand labels.** Three files in `data/labels/`, 143 sentences in all:
-   - `hand_sample_v0.2.csv`: 99 sentences, every source type in the corpus;
-   - `hand_sample_v0.2_speeches.csv`: 22 sentences drawn at random from BIS speeches;
-   - `hand_sample_v0.2_speeches_outlook.csv`: 22 sentences from speeches about the outlook and
-     monetary policy.
-
-   Labelling is done in the Claude artifact "Hand labels v0.2" (a phone-sized page with
-   drop-downs; source in `tools/label_app/`). It holds the labels until they are copied back
-   into these files, so the files are behind it. Nine corpus items need no label because
-   they are not labelable in the sentence table: 2, 9, 44, 48, 55, 66, 75, 84, 94. The 6
-   Spanish sentences (items 5, 18, 23, 42, 83, 95) are shown in translation.
+2. [ ] **[you] Hand labels.** Decided 2026-12-07: Claude makes the training labels; the hand
+   labels measure how good they are. Three parts:
+   - review the 56 items labelled so far against the three models' answers (review mode in the
+     "Hand labels v0.2" page), which corrects the hand labels and finds codebook gaps;
+   - label the remaining items blind (the page shows no model answers for them), then compare:
+     this is the accuracy estimate (80 items with no real error bound the error rate at 3.75%);
+   - after the labelling run, check about 100 Claude labels drawn at random, with the answer
+     visible, for problems confined to one bank or source.
+   Files: `data/labels/hand_sample_v0.2*.csv` (behind the page until copied back). Nine corpus
+   items need no label: 2, 9, 44, 48, 55, 66, 75, 84, 94. Source of the page: `tools/label_app/`.
 3. [x] **How to build the three unlabelled signals.** Claude-labelled training data followed
    by fine-tuning (decided 2026-12-07); signals include direction.
 4. [x] **Stance model.** RoBERTa-base fine-tuned on the WCB labels, three models (one per
