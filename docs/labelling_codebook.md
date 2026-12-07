@@ -10,9 +10,14 @@ Policy stance is not labelled here: it comes from the WCB `stance` labels.
 ## Unit
 
 One sentence from `segments.parquet`, read with the sentence before and after it. Label what
-the sentence itself says. Use the neighbours only to resolve what the sentence refers to: a
-pronoun, "the outlook", "these countries". In a press conference the sentence before an answer
-may be a journalist's question; it is context, never a unit to label.
+the sentence means in that context. When its words take their meaning from a neighbour, read
+them that way: a pronoun or "these risks" takes its referent from the neighbour;
+"stabilisation" after a fall is `stronger`; settlements "in line with" a norm that the next
+sentence says is slowing are `weaker`. A neighbour never supplies a direction or a risk that
+the sentence itself does not imply: a sentence that only attributes "the change in food
+prices" to its causes has `direction = none`, whatever the neighbours say. In a press
+conference the sentence before an answer may be a journalist's question; it is context, never
+a unit to label.
 
 ## Fields
 
@@ -60,8 +65,11 @@ directions across topics: "core inflation eased, while the labour market remaine
 
 Direction is about the variable, not about whether the news is good. Falling inflation is
 `weaker` whether it is falling from 8% or falling below target. Rising unemployment is `weaker`
-(topic `labour`). This keeps one sign convention across topics: `stronger` is the side that
-argues for tighter policy.
+(topic `labour`). This keeps one sign convention across topics: `stronger` is usually the side
+that argues for tighter policy. The exception is output that changes because supply changes
+(a supply shock, lost capacity): if demand and supply both fall, activity is `weaker` all the
+same. The direction is always the variable's; the policy reading is left to the signal stage,
+where weaker activity together with stronger inflation marks a supply shock.
 
 Label the change if one is stated; otherwise the level relative to target, normal or what was
 expected. If change and level disagree, use `mixed`. `mixed` also covers parts of one topic
@@ -105,6 +113,17 @@ If the projected path and the revision disagree, use `mixed`.
 A risk is a statement about outcomes other than the central view: "risks", "could", "if ...
 were to", a scenario, "uncertainty". Hedged language about the central view itself ("is likely
 to", "is expected to") is not a risk; that is what the WCB `certainty` label measures.
+
+Two cases are always risks:
+
+- **A scenario.** Central banks describe scenarios to discuss risks, so a sentence that sets
+  out a scenario or an alternative path ("in a scenario in which ...", "if the recovery
+  were to stall ...") has a risk: its side follows the scenario, `unspecified` if none is
+  given.
+- **Uncertainty about outcomes.** "Amid heightened uncertainty", "uncertainty remains high":
+  `unspecified` unless the sentence or its context gives a side (uncertainty around muted
+  growth is `downside`). Uncertainty about measuring the present is not a risk: an output gap
+  that is "difficult to gauge" is not one.
 
 ### 5. `risk_to`: what the risk is to
 
@@ -184,6 +203,7 @@ All from the corpus.
 | "However, with the Middle East conflict still ongoing and little progress reopening the Strait of Hormuz, upside risks to the Bank's inflation forecast have increased." (BoC, 2026-09) | both | inflation | none | upside | inflation |
 | "The risks to the growth outlook were assessed to have remained broadly balanced." (ECB account, 2017-07) | domestic | activity | none | balanced | activity |
 | "By contrast, inflation could turn out to be higher if a fragmentation of global supply chains pushed up import prices and added to capacity constraints in the domestic economy." (ECB account, 2025-09) | both     | inflation | none      | upside      | inflation |
+| "The scales of the falls in both demand and supply have made the difference between them – the output gap – difficult to gauge." (BoE, 2021-05) | domestic | activity | weaker | none |  |
 | "Uncertainty surrounding the future path of inflation remains very high, due to movements in global oil prices and the exchange rate, ..." (BoK, 2026-04) | both | inflation | none | unspecified | inflation |
 | "Upside risks to energy prices had receded, although they remained." (BoE, 2026-06) | global | inflation | none | upside | inflation |
 | "In comparison with the September 2015 ECB staff projections, the outlook for HICP inflation had been revised down slightly." (ECB account, 2016-01) | domestic | inflation | weaker | none |  |
@@ -227,6 +247,10 @@ Confirmed on 2026-12-06. Each is a judgement call where a different choice was d
 
 - 2026-12-07: the test for the effect of policy under rule 4. It changes no label of the
   worked examples.
+- 2026-12-07, after the review of the first 56 hand labels against three models: a sentence is
+  labelled on its meaning in context (under Unit); output that falls because supply falls is
+  still `weaker` (under `direction`); a scenario and uncertainty about outcomes are always
+  risks (under `risk`).
 - 2026-12-07: financial stability, bank regulation and supervision, and payment systems are
   `financial` (subject: whose financial system, usually `domestic`; direction `none`), not
   `none` / `other` under rule 7. The three models read rule 7 for these; the hand labels

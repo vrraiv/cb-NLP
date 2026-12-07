@@ -88,7 +88,7 @@ own reading of a sentence and the codebook differ, follow the codebook.
 
 For each sentence you are given the bank, so you know whose economy is "domestic", the kind \
 of document, its date, and the sentences immediately before and after. Label the sentence \
-marked SENTENCE only. Use its neighbours only to resolve what it refers to.
+marked SENTENCE only, read in the context of its neighbours as the codebook's "Unit" section says.
 
 Answer with the five labels, `unsure` (true when you would not defend the labels), and \
 `note`: one short sentence when something about the sentence should be flagged (it is not \
