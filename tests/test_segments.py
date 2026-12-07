@@ -1,5 +1,7 @@
 """Sentence table: boundaries, offsets, segment types, roles."""
 
+from datetime import date
+
 import pandas as pd
 
 from cb_nlp.normalize import roles, segments
@@ -286,7 +288,7 @@ def test_boc_information_note_rule_is_for_boc_and_needs_the_line_alone():
     assert [r["seg_type"] for r in segment_document(_boc(prose))] == ["admin", "text"]
 
 
-def test_boc_information_note_block_ends_at_the_next_heading():
+def test_boc_information_note_block_runs_to_the_end_of_the_statement():
     text = (
         f"{_BOC_BODY}\n\nInformation note\n\n{_BOC_TRAILER}\n\nFootnotes\n\n"
         "1. Effective January 30, the deposit rate will be set at 5 basis points below the "
@@ -295,10 +297,9 @@ def test_boc_information_note_block_ends_at_the_next_heading():
     )
     rows = segment_document(_boc(text))
     assert [r["seg_type"] for r in rows] == [
-        "text", "admin", "admin", "admin", "admin", "heading", "text", "heading", "text",
+        "text", *["admin"] * 8,
     ]  # fmt: skip
-    assert rows[-1]["heading"] == "Bank of Canada announces an adjustment to the deposit rate"
-    assert rows[4]["heading"] == ""
+    assert not any(r["seg_type"] == "heading" for r in rows)
 
 
 def test_person_and_post_lines_are_attendance():
@@ -393,3 +394,100 @@ def test_banxico_footnotes_name_lines_and_table_rows():
     title = "Minuta número 45 Reunión de la Junta de Gobierno del Banco de México, con motivo de la"
     rows = segment_document(_banxico(f"{title}\n\n{_BX_PROSE}"))
     assert rows[0]["seg_type"] == "heading" and rows[1]["heading"] == ""
+
+
+_PROSE = "Economic activity expanded at a moderate pace over the quarter as a whole."
+
+
+def test_rbi_endnotes_after_the_press_release_line_are_footnotes():
+    text = (
+        f"{_PROSE}\n\n(Puneet Pancholy) Chief General Manager\n\nPress Release: 2025-2026/62\n\n"
+        "PMI manufacturing Future Output Index in March 2025 was placed at 64.4 in the survey."
+    )
+    doc = _doc(
+        text=text,
+        bank="rbi",
+        doc_subtype="policy_statement",
+        doc_id="rbi_policy_statement_20250409",
+    )
+    assert [r["seg_type"] for r in segment_document(doc)] == ["text", "admin", "admin", "footnote"]
+    # The same line in another bank's document opens nothing.
+    assert [r["seg_type"] for r in segment_document(_doc(text=text))][-1] == "text"
+
+
+def test_boj_minutes_attachment_is_an_annex():
+    text = (
+        f"{_PROSE}\n\nAttachment March 19, 2024 Bank of Japan Statement on Monetary Policy\n\n"
+        f"{_PROSE}\n\nA Table Heading"
+    )
+    minutes = _doc(text=text, bank="boj", doc_subtype="minutes", doc_id="boj_minutes_20240319")
+    kinds = [r["seg_type"] for r in segment_document(minutes)]
+    assert kinds[0] == "text" and kinds[2] == "annex" and kinds[3] == "heading"
+    statement = _doc(
+        text=text, bank="boj", doc_subtype="mp_statement", doc_id="boj_mp_statement_20240319"
+    )
+    assert [r["seg_type"] for r in segment_document(statement)][2] == "text"
+
+
+def test_closing_lines_and_lists_of_those_present():
+    for line in (
+        (
+            "The President of the ECB will comment on the considerations underlying these decisions "
+            "at a press conference starting at 14:30 CET today."
+        ),
+        (
+            "More detailed information on the monetary policy decision can be found in the "
+            "introductory remarks of the Governing Board."
+        ),
+        "The meeting adjourned at 10:10 a.m. on March 20, 2024.",
+        (
+            "By notation vote completed on April 9, 2024, the Committee unanimously approved the "
+            "minutes of the Committee meeting held on March 19-20, 2024."
+        ),
+        "New forecasts have not been prepared for this monetary policy meeting.",
+    ):
+        assert seg_type(line, whole_paragraph=False) == "admin", line
+    note = (
+        "* Members not holding a voting right in March 2024 under Article 10.2 of the ESCB Statute."
+    )
+    assert seg_type(note, whole_paragraph=True) == "footnote"
+
+    def kind(bank, line):
+        doc = _doc(
+            text=f"{_PROSE}\n\n{line}",
+            bank=bank,
+            doc_subtype="minutes",
+            doc_id=f"{bank}_minutes_20200101",
+        )
+        return segment_document(doc)[-1]["seg_type"]
+
+    present = "Sam Beckett was present as the Treasury representative."
+    assert kind("boe", present) == "attendance"
+    names = (
+        "Mr. SUZUKI Hitoshi Mr. KATAOKA Goushi Mr. ADACHI Seiji Mr. NAKAMURA Toyoaki "
+        "Mr. NOGUCHI Asahi Ms. NAKAGAWA Junko [Others present]"
+    )
+    assert kind("boj", names) == "attendance"
+    assert (
+        kind("boj", "Mr. KATAOKA Goushi dissented, considering that further easing was needed.")
+        == "text"
+    )
+
+
+def test_missing_rba_minutes_release_date_is_inferred_from_the_meeting_date():
+    docs = pd.DataFrame(
+        [
+            _doc(doc_id="rba_minutes_20240806", meeting_id="rba_20240806", bank="rba",
+                 doc_subtype="minutes", release_date=None),
+            _doc(doc_id="rba_minutes_20240924", meeting_id="rba_20240924", bank="rba",
+                 doc_subtype="minutes", release_date=date(2024, 10, 8)),
+            _doc(release_date=None),
+        ]
+    )  # fmt: skip
+    dr = roles.doc_roles(docs)
+    assert dr["release_date"].tolist() == [date(2024, 8, 20), date(2024, 10, 8), None]
+    assert dr["release_date_inferred"].tolist() == [True, False, False]
+    seg, _ = build(docs, pd.DataFrame(columns=["doc_id", "turn_idx"]))
+    assert set(seg.loc[seg["doc_id"] == "rba_minutes_20240806", "release_date"]) == {
+        date(2024, 8, 20)
+    }

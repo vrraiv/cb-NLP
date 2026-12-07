@@ -14,6 +14,7 @@ Summary and minutes" is ``split``: its segments are assigned to one role or the 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 
 import pandas as pd
 
@@ -81,11 +82,19 @@ ROLES: dict[tuple[str, str], Role] = {
 }
 
 
+# Days from the meeting to publication, for documents whose page gives no usable date. RBA
+# minutes: nine pages carry the meeting date (or an earlier one) as their creation date; 113 of
+# the other 114 minutes came out exactly 14 days after the meeting, always on a Tuesday.
+INFERRED_RELEASE_LAG = {("rba", "minutes"): 14}
+
+
 def doc_roles(documents: pd.DataFrame) -> pd.DataFrame:
     """One row per document: role, rank, and whether it is the canonical one for its meeting.
 
     ``canonical`` marks the best-ranked classifiable document per meeting and role. A ``split``
-    document is canonical for both of its roles.
+    document is canonical for both of its roles. ``release_date`` is the document's own, or,
+    where that is missing and ``INFERRED_RELEASE_LAG`` has a rule, the meeting date in
+    ``meeting_id`` plus the lag, with ``release_date_inferred`` True.
     """
     keys = list(zip(documents["bank"], documents["doc_subtype"], strict=True))
     missing = sorted({k for k in keys if k not in ROLES})
@@ -104,4 +113,16 @@ def doc_roles(documents: pd.DataFrame) -> pd.DataFrame:
             pool = pool[pool["doc_role"] == role]
         best = pool.groupby("meeting_id")["role_rank"].transform("min")
         out.loc[pool.index[pool["role_rank"] == best], "canonical"] = True
+    dates, inferred = [], []
+    releases = documents.get("release_date", pd.Series(None, index=documents.index, dtype=object))
+    for key, meeting_id, release in zip(keys, documents["meeting_id"], releases, strict=True):
+        lag = INFERRED_RELEASE_LAG.get(key)
+        guess = pd.isna(release) and lag is not None
+        if guess:
+            meeting = datetime.strptime(str(meeting_id)[-8:], "%Y%m%d").date()
+            release = meeting + timedelta(days=lag)
+        dates.append(None if pd.isna(release) else release)
+        inferred.append(bool(guess))
+    out["release_date"] = dates
+    out["release_date_inferred"] = inferred
     return out.reset_index(drop=True)

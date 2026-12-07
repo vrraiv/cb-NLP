@@ -130,10 +130,13 @@ Source: rba.gov.au. All requests succeeded with our client.
   minutes carry a `date_mismatch` flag.
 - **Media conferences:** they only exist from February 2024, so 100 earlier cells are declared
   empty.
-- **Release dates:** 9 minutes have no release date because the page metadata is wrong:
-  - 2016-02-02, 2016-12-06, 2017-08-01, 2019-04-02;
-  - 2021-04-06, 2021-06-01, 2021-07-06;
-  - and two others.
+- **Release dates:** 9 minutes have no release date in `documents` because the page metadata
+  is wrong (the creation date is the meeting date or earlier): 2016-02-02, 2016-12-06,
+  2017-08-01, 2019-04-02, 2021-04-06, 2021-06-01, 2021-07-06, 2021-09-07, 2024-08-06. No
+  other page on the RBA site gives their date. `doc_roles` and `segments` use the meeting
+  date plus 14 days for them, flagged `release_date_inferred`: 113 of the other 114 minutes
+  came out exactly 14 days after the meeting (the exception is the March 2020 emergency
+  meeting, 12 days).
 
 ### Swiss National Bank (`snb`)
 Source: snb.ch. All requests succeeded.
@@ -407,6 +410,7 @@ Maps each `doc_subtype` to a role that is comparable across banks (`src/cb_nlp/n
 | `classifiable` | False for Bank of Korea one-line decisions (53) and vote summaries (70) |
 | `canonical` | The one document used per meeting and role |
 | `in_scope_v1` | Statements and minutes; press conferences are outside version 1 |
+| `release_date`, `release_date_inferred` | The document's release date; inferred (True) for 9 RBA minutes, as the meeting date plus 14 days |
 
 - **Bank of England** `mp_summary_minutes` is `split`: the summary is decision text and the
   minutes are deliberation text, assigned per sentence.
@@ -431,41 +435,128 @@ Maps each `doc_subtype` to a role that is comparable across banks (`src/cb_nlp/n
 |---|---|
 | `segment_id` | `{doc_id}_p{paragraph}_s{sentence}` |
 | `char_start`, `char_end` | Offsets into `documents.text`; the slice reproduces `text` exactly |
-| `seg_type` | `text`, `heading`, `attendance`, `vote`, `admin`, `footnote`, `table`, `caption`, `fragment` |
+| `seg_type` | `text`, `heading`, `attendance`, `vote`, `admin`, `footnote`, `table`, `caption`, `annex`, `fragment` |
 | `heading` | Nearest heading above the sentence |
+| `section`, `member` | Part of the minutes (Fed, BoE, BoJ, RBI; see below) and, in RBI minutes, whose statement it is |
 | `doc_role`, `role_rank`, `canonical`, `in_scope_v1` | From `doc_roles`; role is per sentence for BoE |
 | `speaker_role` | Press conferences only: `official`, `journalist`, `moderator`, `unknown` |
-| `labelable` | Prose of 40 to 1,200 characters, classifiable document, not a journalist or moderator |
+| `labelable` | Prose of 40 to 1,200 characters, classifiable document, not a journalist or moderator, not in a reprinted document or page footnote |
 | `in_wcb`, `in_wcb_labeled` | Also in the WCB sentence corpus / among its 25,000 hand labels |
 | `doc_sha256`, `segmenter_version` | For keeping labels valid across rebuilds |
 
 | | Sentences |
 |---|---:|
 | All | 433,696 |
-| Labelable | 340,772 |
-| Labelable, statements and minutes | 260,088 (decision 38,970; deliberation 221,118) |
-| of which canonical documents | 212,583 |
+| Labelable | 328,543 |
+| Labelable, statements and minutes | 247,855 (decision 37,170; deliberation 210,685) |
+| of which canonical documents | 201,928 |
 | of which Spanish | 43,646 (8,711 in canonical documents) |
 | Among the WCB hand labels (exclude from evaluation) | 6,950 |
 
-- **Share of prose.** In statements and minutes, 96% of characters are in `text` segments. By
-  sentence count: text 87%, headings 6%, attendance 4%, tables 1.4%, the rest under 1% each.
+- **Share of prose.** In statements and minutes, 94% of characters are in `text` segments. By
+  sentence count: text 85%, headings 6%, attendance 4%, tables 1.4%, annex 1%, the rest
+  under 1% each.
 - **Agreement with the WCB splitter.** WCB sentences from 2015 on that reappear verbatim (case
   and punctuation ignored) in our segments: BoC 100%, RBA 100%, ECB 99%, BoE 94%, Fed 94%,
   SNB 94%, Banxico 91%, BoJ 89%, RBI 81%. Bank of Korea is 4% because WCB used the full
   minutes, which we do not have.
 
+Sections of the minutes (`src/cb_nlp/normalize/sections/`, 2026-12-06):
+
+`section` says which part of the minutes a sentence sits in, for the four banks whose minutes
+have a staff part and a members' part. It is missing for every other document. The rules work
+on the document text, because section titles are mostly glued to the paragraph after them and
+are not detected as headings. Labelable sentences per section:
+
+| Section | Fed minutes | BoE minutes | BoJ minutes | BoJ opinions | RBI minutes |
+|---|---:|---:|---:|---:|---:|
+| `front_matter` (title, attendance, organisational items) | 1,074 | 252 | 379 | 153 | 503 |
+| `summary` (the Monetary Policy Summary) | | 2,999 | | | |
+| `staff_review` (staff reports and forecast) | 11,530 | 10,607 | 7,340 | | |
+| `discussion` (members on the economy) | 5,004 | 437 | 8,793 | 2,378 | |
+| `policy_discussion` (members on policy) | 1,873 | 6,329 | 4,764 | 2,253 | |
+| `government` (government representatives) | | | 1,693 | 708 | |
+| `member_statement` (one member's statement) | | | | | 12,298 |
+| `decision` (decision, vote, dissents) | 1,942 | 644 | 2,062 | | 6 |
+| `other` (special topics) | 1,431 | | 675 | 11 | |
+| `annex` (a reprinted document), not labelable | 2,027 | | 63 | | 4,556 |
+| `footnote` (page footnotes), not labelable | | | 160 | | |
+
+- **Reprints are left out of the labelable set** (6,806 sentences, all in canonical
+  documents). Fed minutes reprint the statement (1,363 sentences, all found word for word in
+  the statement document), the directive (602) and other texts (62); the directive has no
+  document of its own in the corpus, so those sentences are not classified anywhere. RBI
+  minutes reprint the resolution: 4,548
+  of 4,556 sentences are word for word in the `mpc_resolution` document. Bank of Japan: the 63
+  are the statement in three minutes whose "Attachment" line starts with a page number.
+- **`member`** is the member's name for `member_statement` sentences: 22 members, honorifics
+  removed. It is missing for 103 sentences in two minutes (2019-10-04, 2026-08-05) where one
+  statement heading is lost at ingest and two statements run together.
+- **Bank of England: `policy_discussion` is everything under "The immediate policy decision".**
+  That heading covers a recap of the outlook as well as the policy debate. Only 34 of 104
+  documents mark where one ends ("The Committee turned to its immediate policy decision.");
+  in those, 1,589 labelable sentences come before the mark and 691 after, so most of the
+  section is recap. Splitting at the mark would make the sections mean different things in
+  different years, so it is not done.
+- **Bank of England: `staff_review` is not a staff report.** It is the minutes' own review of
+  the data ("The international economy", "Demand and output", ...), half of the labelable
+  minutes, and it blends in Committee discussion. Do not drop it with the Fed's and the Bank
+  of Japan's staff text. From 2025-11 the minutes have a new layout ("The Committee's
+  discussions", "MPC members' views"), so the shares of `staff_review`, `discussion` and
+  `policy_discussion` are not comparable before and after.
+- **Bank of England: the minutes restate the summary** in the past tense: 52% of summary
+  sentences have a near copy in the minutes (word-sequence ratio of 0.8 or more), 67 an
+  exact one. Both are kept; the summary is decision text and the minutes deliberation text.
+- **Fed:** paragraphs under "Committee Policy Action" are `decision`. `policy_discussion`
+  starts at "In their consideration of monetary policy at this meeting, participants ..." and
+  runs to the end of the participants' part. Organisational items in January and notation
+  votes are `front_matter`.
+- **Bank of Japan:** discussions of the statement and of the Outlook Report are
+  `policy_discussion` up to the point where a proposal is put to a vote, and `decision` after.
+- **Checked** by the agents that wrote the rules, on 25 random labelable sentences per
+  section and the first and last three sentences of each section in five documents: no
+  sentence under the wrong marker for BoJ and RBI; 2 of 175 for the Fed. The Bank of England
+  sample (none under the wrong marker) was drawn with the split at the mark switched on,
+  which is not the mapping used here. Read by Claude agents, not by a person. Only the Fed
+  and RBI rules have a unit test.
+- **Fixed along the way.** "Participants' Views on Current Conditions and the Economic Outlook"
+  was typed `attendance`, so 8,004 Fed sentences carried "Staff Economic Outlook" as their
+  heading, and 53 sentences that begin "Participants ..." were not labelable. The Bank of
+  England minutes of 2015-09 were split at a page header: 24 sentences move from decision text
+  to deliberation text.
+- **Needs a new parse of the source, not done:** four Fed minutes lack text in `documents`
+  (2016-09-21 and 2017-06-14 are cut off after a reprinted document; 2015-01-28 and 2016-01-27
+  lack the directive and statement); in 62 Bank of Japan minutes the first sentences of the
+  staff review are fused into the attendance block; the two RBI statement headings above.
+
 Trailers and name lines:
 
 - **Bank of Canada trailer.** Statements end with a block headed "Information note" (next
   announcement date, next MPR, operational notices). Every segment from that line to the end
-  of the document, or to the next heading, is `admin`. This removes 47 labelable sentences.
-  One statement (2025-01-29) has footnotes and two market notices appended after the note;
-  those 33 sentences are still classified one by one and remain labelable.
+  of the document is `admin`: 80 sentences that were labelable, 33 of them the footnotes and
+  two market notices appended to the statement of 2025-01-29.
 - **Bank of England "Notes to Editors".** In the seven 2015 decision notices everything after
   that line is `admin` (30 sentences).
 - **Person and post.** A line that is one name and a post ("Dr. X Y, Subgobernador.") is
   `attendance`: 1,010 lines in Banco de México minutes, Spanish and English.
+- **Other trailers and closing lines** (2026-12-06). 5,447 more sentences leave the labelable
+  set (3,902 in canonical documents):
+
+  | Bank | What | New `seg_type` | Were labelable |
+  |---|---|---|---:|
+  | Bank of Japan | Minutes: the meeting's statement and its annexes, reprinted from "Attachment" to the end. 93% of these sentences are word for word in the statement document | `annex` (new type) | 2,928 |
+  | RBI | Endnotes after the "Press Release: 2025-2026/62" line, in statements (1,578), minutes (209) and resolutions (9) | `footnote` | 1,796 |
+  | Fed | Minutes: "The meeting adjourned at ...", "By notation vote completed on ..." | `admin` | 190 |
+  | Bank of England | Minutes: lists of those present, "... was present as the Treasury representative." | `attendance` | 185 |
+  | ECB | Accounts: starred notes to the list of those present | `footnote` | 153 |
+  | ECB | Decisions: "The President of the ECB will comment ... at a press conference ..." | `admin` | 93 |
+  | Norges Bank | "New forecasts have not been prepared for this meeting.", the title line of the introductory statement | `admin` | 54 |
+  | Bank of Japan | Lists of three or more names ("Mr. ADACHI Seiji Mr. NAKAMURA Toyoaki ...") | `attendance` | 29 |
+  | SNB | "More detailed information on the monetary policy decision can be found in ..." | `admin` | 19 |
+
+  The RBI endnotes are sentences of fact that back the Governor's statement ("GST revenues
+  rose by 4.6 per cent ..."). They are left out because they are notes, not the statement; to
+  keep them, remove the `("rbi", None)` entry from `segments._TRAILERS` and rebuild.
 
 - **Banco de México non-prose** (`segments._banxico_kind`, 2026-12-06). The general rules
   read these lines as prose, so Banco de México documents get rules of their own. They change
@@ -492,9 +583,6 @@ Known limits of this version:
 - Banco de México: a few dozen labelable sentences are still cut off or garbled by the PDF
   layout (a sentence that stops at a column break, three rows of an overprinted table).
   The Spanish minutes from 2021 lose the "ti" ligature in their title line ("polí ca").
-- RBI endnotes after the "Press Release:" line, Bank of Japan name lists after "Reference",
-  and single closing sentences (ECB "The President of the ECB will comment...") still count
-  as prose.
 
 - `seg_type` is rule-based. Footnotes that read like sentences (Bank of Japan "1 English
   translation prepared by ...") still count as `text`.

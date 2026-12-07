@@ -38,8 +38,8 @@ Status, 2026-12-05: `policy_decisions` (item 1, without the other-instruments fl
 3, 6 and 7: artefacts were checked by sentence counts and lengths per bank, year and source format); see "Normalised tables" in `docs/data_catalogue.md`. The labelling codebook is
 in `docs/labelling_codebook.md` (choices confirmed 2026-12-06) with a hand-labelling sample of
 99 sentences from the corpus and 22 from BIS speeches. Still to do:
-per-bank section tags (staff review vs discussion vs decision), the language decision for
-Banxico, and release dates for 9 RBA minutes.
+nothing in this stage; section tags, the Banxico translation and the RBA release dates were
+done on 2026-12-06 (see `TODO.md`, track A).
 
 New tables in `data/processed/`; `documents.text` is never modified.
 
@@ -65,7 +65,7 @@ New tables in `data/processed/`; `documents.text` is never modified.
    Alternative: a multilingual encoder.
 6. **Timing.** Every segment carries the document's `release_date`. A signal is usable for
    predicting meeting *m+1* only if released before its announcement. Minutes often appear after
-   the next meeting is close; 9 RBA minutes have no release date and need one.
+   the next meeting is close; 9 RBA minutes have an inferred release date (meeting + 14 days).
 7. **Artefact checks.** Sentence counts and lengths per bank and year; the BoE PDF-to-HTML switch
    in 2021 and Banxico's CID-font PDFs are checked for breaks in the series.
 

@@ -17,7 +17,13 @@ character offsets into it, and ``text[char_start:char_end]`` reproduces the segm
     footnote    numbered references
     table       mostly numbers
     caption     what is left of a chart or table caption: a unit line, a note, a source
+    annex       another document reprinted at the end of this one
     fragment    too short to judge
+
+``section`` says which part of the minutes a sentence sits in (staff review, discussion,
+decision, a reprinted statement, ...) for the banks that have rules, and ``member`` whose
+statement it is in RBI minutes: see :mod:`cb_nlp.normalize.sections`. Sentences in a reprinted
+document or a page footnote are not labelable.
 
 For press conferences ``speaker_role`` is taken from ``pressconf_turns``; journalists' and
 moderators' sentences are kept but are never labelable. ``labelable`` is the filter for sampling
@@ -25,11 +31,19 @@ and classification. ``in_wcb`` marks sentences that also appear in the WCB corpu
 the stance labels) and ``in_wcb_labeled`` those among its 25,000 hand-labelled sentences, which
 must be excluded from any evaluation.
 
-Bank of Canada statements end with a block headed "Information note" (next announcement date,
-next Monetary Policy Report, operational notices). Everything in that block is ``admin``,
-whatever the sentence looks like on its own. The block runs to the end of the document or to
-the next heading: one statement (2025-01-29) carries footnotes and two market notices after it,
-and those are still classified sentence by sentence.
+Trailers. From the line that opens one to the end of the document, segments get one type,
+whatever the sentence looks like on its own (``_TRAILERS``):
+
+- Bank of Canada statements: the block headed "Information note" (next announcement date,
+  next Monetary Policy Report, operational notices, and in one statement footnotes and two
+  market notices) is ``admin``; so is "Notes to Editors" in Bank of England decisions.
+- RBI: the endnotes that follow the "Press Release: 2025-2026/62" line are ``footnote``.
+- Bank of Japan minutes: the statement reprinted from "Attachment" on is ``annex``, so that
+  it is not counted twice.
+
+Closing lines that say where to find more (ECB "The President of the ECB will comment ...",
+SNB "More detailed information ...", Fed "The meeting adjourned at ...") are ``admin``, and
+lists of those present in Bank of England and Bank of Japan minutes are ``attendance``.
 
 Banco de México's PDFs get rules of their own (``_banxico_kind``), because the rules above
 read these lines as prose: caption remnants ("Variaciones porcentuales trimestrales, a. e.",
@@ -47,7 +61,7 @@ import unicodedata
 
 import pandas as pd
 
-from cb_nlp.normalize import roles
+from cb_nlp.normalize import roles, sections
 from cb_nlp.normalize.sentences import VERSION, hard_wrapped, paragraphs, sentences
 from cb_nlp.paths import PROCESSED
 
@@ -64,7 +78,13 @@ _ADMIN = re.compile(
     r"|^The next (scheduled date|meeting|full update)|\((XLSX|PDF|pdf)\b|^Enquiries"
     r"|^These are the minutes of|^They are (also )?available|^Implementation Note"
     r"|^Last update|^Related (information|links)|^Reproduction is permitted"
-    r"|^Pr[oó]xima|ser[aá] publicad[ao]|^\[Under Section",
+    r"|^Pr[oó]xima|ser[aá] publicad[ao]|^\[Under Section"
+    # closing lines: ECB decisions, SNB assessments, Fed minutes, Norges Bank
+    r"|will comment on the considerations underlying"
+    r"|^More detailed information on the monetary policy decision"
+    r"|^The meeting adjourned at|^By notation vote completed on"
+    r"|^New forecasts (have not been|were not) prepared for this"
+    r"|^Introductory statement by Governor|will be presented at an event",
     re.IGNORECASE,
 )
 _VOTE = re.compile(
@@ -75,7 +95,9 @@ _VOTE = re.compile(
 _PRESENT = re.compile(
     r"^(PRESENT|Members? (Present|Participating)|Others? (Present|Participating)"
     r"|Policy Board Members Present|The following members of the Committee were present"
-    r"|Asistentes|Participants)\b",
+    r")\b"
+    # with a colon only: "Participants agreed that ..." is prose, "Participants' Views" a heading
+    r"|^(?:Asistentes|Participants)\s*:",
     re.IGNORECASE,
 )
 # One person and a post, as in Banco de México minutes: "Dr. X Y, Subgobernador."
@@ -86,6 +108,10 @@ _PERSON_AND_POST = re.compile(
     r"|Deputy Governor|Secretary|Undersecretary)[^,?]*$"
 )
 _FOOTNOTE = re.compile(r"^\[?\d{1,3}\]?\s+\S")
+# ECB accounts: notes to the list of those present.
+_STARRED_NOTE = re.compile(
+    r"^\*{1,3} (?:Members not holding a voting right|In accordance with Article)"
+)
 _CITATION = re.compile(
     r"doi:|\bVol\.|\bpp\.|\(\d{4}\)|Working Paper|Journal|\bSee\b|Ibid", re.IGNORECASE
 )
@@ -120,6 +146,8 @@ def seg_type(text: str, whole_paragraph: bool) -> str:
         return "table"
     if _VOTE.search(text):
         return "vote"
+    if _STARRED_NOTE.match(text):
+        return "footnote"
     if _FOOTNOTE.match(text) and _CITATION.search(text):
         return "footnote"
     ratio, n_words = _cap_ratio(text)
@@ -151,6 +179,39 @@ _BOC_NOTE = re.compile(r"Information notes?:?", re.IGNORECASE)
 _BOE_NOTES = re.compile(r"Notes to Editors:?", re.IGNORECASE)
 _BOE_MINUTES = re.compile(r"Minutes of the Monetary Policy Committee meeting ending on")
 _BOE_SPECIAL = re.compile(r"Minutes of the special Monetary Policy Committee meeting")
+
+
+# Trailers: from the line that opens one to the end of the document, segments get one type.
+# RBI: the endnotes of a statement or of the minutes follow the "Press Release: 2025-2026/62"
+# line, without their numbers.
+_RBI_RELEASE = re.compile(r"Press Release\s*:\s*\d{4}-\d{2,4}/\d+\s*$")
+# Bank of Japan minutes end with the statement of the meeting, reprinted as an attachment.
+# Three minutes have the page number in front: "11 Attachment November 1, 2016 ...".
+_BOJ_ATTACHMENT = re.compile(r"(?:\d{1,3} )?Attachment\b")
+# (pattern matched at the start of a paragraph, type, the paragraph must be that line alone)
+_TRAILERS: dict[tuple[str, str | None], tuple[re.Pattern[str], str, bool]] = {
+    ("boc", None): (re.compile(_BOC_NOTE.pattern + "$", re.IGNORECASE), "admin", True),
+    ("boe", "mp_decision"): (re.compile(_BOE_NOTES.pattern + "$", re.IGNORECASE), "admin", True),
+    ("rbi", None): (_RBI_RELEASE, "footnote", True),
+    ("boj", "minutes"): (_BOJ_ATTACHMENT, "annex", False),
+}
+# Bank of England: who attended, at the end of the minutes.
+_BOE_PRESENT = re.compile(
+    r"\bw(?:as|ere) (?:also )?present (?:as|on|at)\b|^As permitted under the Bank of England Act"
+    r"|\bas an observer\b|^[A-Z][a-z]+ [A-Z][a-z]+, (?:Chair|Governor) [A-Z][a-z]+ [A-Z][a-z]+\b"
+)
+_BOJ_NAME = re.compile(r"\b(?:Mr|Ms)\. [A-Z]{2,} [A-Z][a-z]+")
+
+
+def _bank_kind(bank: str, text: str, kind: str) -> str:
+    """Bank-specific lines that the general rules read as prose."""
+    if kind != "text":
+        return kind
+    if bank == "boe" and (_BOE_PRESENT.search(text) or text.count("Deputy Governor") >= 2):
+        return "attendance"
+    if bank == "boj" and len(_BOJ_NAME.findall(text)) >= 3:
+        return "attendance"
+    return kind
 
 
 # Banco de México. The PDF parser drops chart and table titles, but a unit line, the tail of a
@@ -234,9 +295,10 @@ def _boe_split(text: str) -> int | None:
         later = [h for h in special if h > summary + 200]
         return later[0] if later else None
     hits = [m.start() for m in _BOE_MINUTES.finditer(text)]
-    # The PDF cover repeats the title at offset 0; the minutes proper start at the last match.
+    # The PDF cover repeats the title at offset 0. The minutes proper start at the first match
+    # after it; a later one is a page header (2015-09).
     hits = [h for h in hits if h > 200]
-    return hits[-1] if hits else None
+    return hits[0] if hits else None
 
 
 def _turn_spans(text: str, turns: pd.DataFrame) -> list[tuple[int, int, str]]:
@@ -258,13 +320,10 @@ def segment_document(doc: pd.Series, turns: pd.DataFrame | None = None) -> list[
     spans = _turn_spans(text, turns) if turns is not None and len(turns) else []
     is_pressconf = role.role == roles.PRESSCONF
     starts = [a for a, _, _ in spans]
-    is_boc = doc["bank"] == "boc"
     is_banxico = doc["bank"] == "banxico"
-    trailer = _BOC_NOTE if is_boc else None
-    if (doc["bank"], doc["doc_subtype"]) == ("boe", "mp_decision"):
-        trailer = _BOE_NOTES
+    trailer = _TRAILERS.get((doc["bank"], doc["doc_subtype"])) or _TRAILERS.get((doc["bank"], None))
 
-    rows, heading, k, in_note = [], "", 0, False
+    rows, heading, k, in_trailer = [], "", 0, False
     for p, (a, b) in enumerate(paragraphs(text, wrapped=hard_wrapped(text))):
         sents = sentences(text, a, b)
         for s, (i, j) in enumerate(sents):
@@ -272,18 +331,18 @@ def segment_document(doc: pd.Series, turns: pd.DataFrame | None = None) -> list[
             if is_banxico:
                 first = text[sents[0][0] : sents[0][1]]
                 kind = _banxico_kind(text[i:j], kind, s, len(sents), first)
+            kind = _bank_kind(doc["bank"], text[i:j], kind)
             if s == 0 and kind == "text":
                 # Paragraph numbers ("23 Cost pressures...", "4. The MPC...") are not prose.
                 i += _PARA_NUMBER.match(text[i:j]).end()
             seg = text[i:j]
             if trailer is not None:
                 # After the offsets are fixed, so that only ``seg_type`` differs.
-                if len(sents) == 1 and trailer.fullmatch(seg):
-                    in_note = True
-                elif kind == "heading" and is_boc:
-                    in_note = False
-                if in_note:
-                    kind = "admin"
+                pattern, trailer_kind, alone = trailer
+                if s == 0 and pattern.match(seg) and (len(sents) == 1 or not alone):
+                    in_trailer = True
+                if in_trailer and (trailer_kind == "admin" or kind in ("text", "fragment")):
+                    kind = trailer_kind
             if kind == "heading" and not (is_banxico and _BX_TITLE.match(seg)):
                 heading = seg  # the document title is not a section heading
             if role.role == roles.SPLIT:
@@ -344,18 +403,21 @@ def build(
     for _, doc in documents.iterrows():
         rows.extend(segment_document(doc, by_doc.get(doc["doc_id"])))
     seg = pd.DataFrame(rows)
-    meta = documents[
-        ["doc_id", "meeting_id", "bank", "doc_type", "doc_subtype", "language", "release_date"]
-    ].merge(dr[["doc_id", "role_rank", "classifiable", "canonical"]], on="doc_id")
+    meta = documents[["doc_id", "meeting_id", "bank", "doc_type", "doc_subtype", "language"]].merge(
+        dr[["doc_id", "role_rank", "classifiable", "canonical", "release_date"]], on="doc_id"
+    )  # release_date from doc_roles: a missing one may have been inferred there
     meta["doc_sha256"] = documents["sha256"].to_numpy()
     seg = seg.merge(meta, on="doc_id", how="left", validate="m:1")
     seg["in_scope_v1"] = seg["doc_role"].isin(roles.V1_ROLES)
+    texts = dict(zip(documents["doc_id"], documents["text"], strict=True))
+    seg["section"], seg["member"] = sections.assign(seg, texts)
     seg["labelable"] = (
         (seg["seg_type"] == "text")
         & seg["n_chars"].between(MIN_CHARS, MAX_CHARS)
         & seg["classifiable"]
         & (seg["doc_role"] != roles.OTHER)
         & (seg["speaker_role"].isna() | (seg["speaker_role"] == "official"))
+        & ~seg["section"].isin(sections.NOT_LABELABLE)
     )
     key = seg["text"].map(wcb_key)
     for col, frame in (("in_wcb", wcb), ("in_wcb_labeled", wcb_labeled)):
@@ -366,7 +428,8 @@ def build(
     cols = [
         "segment_id", "doc_id", "meeting_id", "bank", "doc_type", "doc_subtype", "doc_role",
         "role_rank", "canonical", "in_scope_v1", "language", "release_date", "para_idx",
-        "sent_idx", "char_start", "char_end", "n_chars", "seg_type", "heading", "speaker_role",
+        "sent_idx", "char_start", "char_end", "n_chars", "seg_type", "heading", "section",
+        "member", "speaker_role",
         "labelable", "in_wcb", "in_wcb_labeled", "text", "doc_sha256", "segmenter_version",
     ]  # fmt: skip
     return seg[cols], dr

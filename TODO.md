@@ -37,12 +37,23 @@ your input or your work, **[later]** not needed for version 1.
    hyphenated surnames are `attendance`. 1,830 sentences left the labelable set (955 in
    canonical documents). Hand-sample item 94 is one of them (a "Source:" line): skip it.
    Left: a few dozen sentences cut off at a column break.
-7. [ ] **Other trailers.** RBI endnotes, Bank of Japan name lists after "Reference", single
-   closing sentences (ECB, SNB, BoE). Bank of Canada 2025-01-29 has two market notices glued
-   on after the note.
-8. [ ] **Section tags.** Staff review vs members' discussion vs decision paragraph in minutes
-   (Fed, BoE, BoJ, RBI). Footnotes that read like sentences still count as prose.
-9. [ ] **Release dates for 9 RBA minutes.**
+7. [x] **Other trailers.** Tagged as non-prose: RBI endnotes (`footnote`), the statement
+   reprinted at the end of Bank of Japan minutes (`annex`), name lists (BoJ, BoE), closing
+   lines (ECB, SNB, Fed, Norges Bank) and the notices after the Bank of Canada note of
+   2025-01-29. 5,480 sentences left the labelable set. Hand-sample items 9 (ECB closing
+   line) and 48 (RBI endnote) are among them: skip them.
+8. [x] **Section tags.** `segments.section` says which part of the minutes a sentence is in
+   (staff review, discussion, policy discussion, decision, ...) for Fed, BoE, BoJ and RBI, and
+   `member` whose statement it is in RBI minutes. Reprinted statements, directives and
+   resolutions are `annex` and not labelable (6,806 sentences). Hand-sample item 66 is one
+   of them: skip it. Limits: "Sections of the minutes" in `docs/data_catalogue.md`.
+9. [x] **Release dates for 9 RBA minutes.** The pages carry a wrong date and no other RBA page
+   gives the real one. `doc_roles` and `segments` use the meeting date plus 14 days, flagged
+   `release_date_inferred` (113 of the other 114 minutes follow that rule exactly).
+   - [ ] **[you] Source text to parse again** (changes `documents.text`, so it needs your
+     go-ahead): four Fed minutes with missing text (2015-01-28, 2016-01-27, 2016-09-21,
+     2017-06-14); two RBI minutes with a lost statement heading (2019-10-04, 2026-08-05);
+     62 Bank of Japan minutes whose staff review starts inside the attendance block.
 10. [ ] **[later] Press-conference answers linked to questions.** Add `turn_idx`,
     `question_turn_idx` and `is_answer` to the sentence table. Needed before press conferences
     go into a model run; not needed for statements and minutes.
