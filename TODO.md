@@ -6,10 +6,11 @@ should be done. Details for each bank are in `data/ingest_findings.md` (local, n
 Marks: **[next]** can start now, **[blocked: ...]** waits on the thing named, **[you]** needs
 your input or your work, **[later]** not needed for version 1.
 
-## Where things stand (2026-12-07)
+## Where things stand (2026-12-08)
 
 - **Waiting on you:** hand labels on the sample (track B, step 2).
-- **In progress:** nothing.
+- **In progress:** nothing. Version 1 signals and their first validation are done (track B,
+  step 9).
 - **Blocked:** the accuracy of the Claude labels waits on the blind hand labels (track B, steps 2 and 7).
 
 ## Track A: corpus and sentence table
@@ -101,10 +102,24 @@ your input or your work, **[later]** not needed for version 1.
    test sentences as before: topic 0.92, subject 0.86, direction 0.82, risk 0.76 (0.69 before;
    balanced risk 0.53, from 0.29). Accuracy against people comes with step 7. Details under
    `segment_assess` in `docs/data_catalogue.md`.
-9. [ ] **[next] Validation, then signals.** `docs/nlp_plan.md`, stages 3 and 4.
+9. [x] **Signals, then validation.** `docs/nlp_plan.md`, stages 3 and 4.
    Decided 2026-12-07: a text counts toward the first meeting decided after its release, so
    minutes released after the following meeting (Bank of Japan) count toward the meeting after
    their release. A signal uses only text that existed before the decision it predicts.
+   - [x] **Meeting signals** in `data/processed/meeting_signals.parquet`: stance, topic
+     direction and risk per bank, meeting and role, with the meeting each text counts toward.
+     Found on the way: 41 ECB accounts (2017-04 to 2022-04) had the meeting date as release
+     date; the ECB parser now takes the listing date (documents rebuilt; only those dates
+     changed).
+   - [x] **Does stance predict the next decision?** Yes, modestly: out of sample 2019-2026,
+     statement stance adds +0.029 to the log score per meeting (95% +0.008 to +0.050) over the
+     direction of the previous decision alone; positive for ten of eleven banks, but about
+     zero for the Fed and ECB. Details under `validation_outcome.json` in `docs/data_catalogue.md`.
+   - [ ] **[later] Next steps for the signals.** Press-conference text (the ECB's assessment
+     is there, not in its decision release; needs track A step 10); the Bank of Japan's Summary
+     of Opinions (released a week after the meeting, against 26 to 74 days for its minutes);
+     a risk measure that can be tested (from the minutes, not standardised); cross-bank
+     divergence (stage 4).
 
 ## Track C: outcomes and macro data
 

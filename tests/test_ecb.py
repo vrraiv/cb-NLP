@@ -77,6 +77,22 @@ def test_expected_empty():
     assert ecb.expected_empty(x, "statement_qa", date(2026, 12, 4))
 
 
+def test_account_subtitle_is_the_meeting_not_the_release():
+    # 2017-2022 layout: the subtitle carries the meeting's dates and the page no publication
+    # date, so the release date must come from the listing (here 18 May 2017), not the subtitle.
+    page = (
+        b"<html><body><main><div class='title'><h1>Account of the monetary policy meeting</h1></div>"
+        b"<div class='section'><h2 class='ecb-pressContentSubtitle'>of the Governing Council of "
+        b"the European Central Bank, held in Frankfurt am Main on Wednesday and Thursday, 26-27 "
+        b"April 2017</h2><h2>1. Review</h2><p>Text.</p></div></main></body></html>"
+    )
+    ref = DocRef("ecb", "minutes", "account", date(2017, 4, 27), "u", "html",
+                 release_date=date(2017, 5, 18))  # fmt: skip
+    doc = ecb.parse(page, ref)
+    assert doc.release_date is None  # so the build takes ref.release_date, the listing date
+    assert doc.stated_dates == (date(2017, 4, 26), date(2017, 4, 27))
+
+
 def _account(sub_h2: str) -> bytes:
     return (
         "<html><body><main><div class='title'><h1>Account of the monetary policy meeting</h1></div>"

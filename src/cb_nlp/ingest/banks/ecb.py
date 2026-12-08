@@ -42,7 +42,7 @@ from cb_nlp.ingest.banks.htmlutil import blocks, clean
 log = logging.getLogger(__name__)
 
 CODE = "ecb"
-PARSER_VERSION = "2"
+PARSER_VERSION = "3"
 BASE = "https://www.ecb.europa.eu"
 DOC_SUBTYPES = (
     ("statement", "mp_decisions"),
@@ -241,9 +241,10 @@ def parse(raw: bytes, ref: DocRef) -> ParsedDoc:
     if pub is not None:
         rng = parse_day_range(pub.get_text())
         release = rng[1] if rng else None
-    if (
-        release is None and subtitle is not None
-    ):  # pre-2018 layout: "..., Frankfurt am Main, 27 April 2017"
+    # pre-2018 layout: "..., Frankfurt am Main, 27 April 2017". An account's subtitle gives the
+    # dates of the meeting, not of the account (published about four weeks later): accounts
+    # without a publication date take the listing date instead.
+    if release is None and subtitle is not None and ref.doc_subtype != "account":
         rng = parse_day_range(subtitle.get_text())
         release = rng[1] if rng else None
     if release is None and ref.release_date is None:

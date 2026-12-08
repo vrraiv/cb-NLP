@@ -113,6 +113,16 @@ So validation leans on three other routes, and the hand labels go to the three s
 
 WCB sentences drawn from documents that are also in our corpus are excluded from any evaluation.
 
+**Route 3, first result (2026-12-08).** Primary test, fixed in advance: the stance of the
+decision text that counts toward meeting $t$ (standardised within the bank on earlier meetings
+only) added to the previous decision, out of sample by year from 2019 (653 meetings). Log score
+$-0.706$ against $-0.735$ for the direction of the previous decision alone: a gain of $+0.029$ per meeting, 95%
+interval $[+0.008, +0.050]$ resampling calendar quarters; the same without the WCB training
+sentences. One standard deviation more hawkish multiplies the odds of the higher outcome by
+$e^{0.55} = 1.73$. Minutes and topic directions point the same way but their intervals include
+zero; the statements' risk tilt cannot be tested this way. Details and the secondary
+specifications: `validation_outcome.json` in `docs/data_catalogue.md`.
+
 ## Stage 4: signals
 
 Sentence scores aggregate to one value per bank, meeting and document role.

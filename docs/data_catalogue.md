@@ -96,6 +96,12 @@ decision listings. The ECB asks for a 5 s Crawl-delay, which the client applies.
 - **Not ingested:** the strategy-review meetings of 2021-07-07/08 and 2025-06-25 are not rate
   decisions and are excluded on purpose.
 - **Start dates:** `start_date` is null except for 2020-03-18.
+- **Account release dates** come from the accounts listing (21 to 43 days after the meeting,
+  median 28). Until parser version 3 (2026-12-08), the 41 accounts of 2017-04 to 2022-04 took
+  the meeting date from the page subtitle instead, which would have let an account count
+  toward a decision taken before it was published (the account of 12 March 2020 toward the
+  decision of 18 March). The label files `llm_labels_run1.csv` and `..._run2.csv` were
+  exported before the fix and still carry the meeting date for those accounts' sentences.
 
 ### Bank of Japan (`boj`)
 Source: boj.or.jp, English site. All requests succeeded.
@@ -981,6 +987,117 @@ uv run --extra transformers python -m cb_nlp.classify.assess score        # this
   -0.25, +0.13, +0.32; activity -0.13, +0.10, +0.09. Mean downside-risk probability 0.057 at
   cuts and 0.047 at hikes; upside 0.035 and 0.049. (Earlier models: inflation -0.16, -0.02,
   +0.18; labour -0.25, +0.09, +0.28.)
+
+### `meeting_signals` (1,746 rows, one per bank, meeting and document role)
+
+The sentence scores of each text averaged into signals (`src/cb_nlp/signals/meeting.py`).
+
+```bash
+uv run python -m cb_nlp.signals.meeting
+```
+
+| Column | Meaning |
+|---|---|
+| `bank`, `meeting_id`, `doc_role` | The meeting the text belongs to; `decision_text` or `deliberation_text` |
+| `doc_id`, `release_date` | The canonical text of that meeting and role, and its release date |
+| `counts_toward` | The bank's first meeting announced after `release_date` (null after the last meeting) |
+| `n_sentences` | Its labelable sentences with scores |
+| `stance`, `stance_no_wcb`, `stance_forward` | Mean $p_{hawk} - p_{dove}$, over the sentences not `irrelevant`; without the WCB training sentences; forward-looking ones only |
+| `dir_<subject>_<topic>`, `share_<subject>_<topic>` | Mean `direction_score` of the sentences on the topic about the domestic or global economy (`both` counts for each), and their share of the text |
+| `risk_<class>`, `risk_tilt`, `risk_tilt_<topic>` | Mean probability of each risk class; upside minus downside; the same on hard labels for risks to activity or inflation |
+| `n_<signal>` | Sentences behind each mean; a signal with none is null, not 0 |
+
+$$\text{stance}(b, m, r) = \frac{1}{n}\sum_{i=1}^{n} \bigl(p_{hawk}(i) - p_{dove}(i)\bigr)$$
+
+over the $n$ relevant sentences of the text of bank $b$, meeting $m$, role $r$: $-1$ if all are
+surely dovish, $+1$ if all are surely hawkish. A 15-sentence statement with 6 sentences at
+$+0.8$, 4 at $-0.6$ and 5 at $0$ scores $(4.8 - 2.4)/15 = 0.16$.
+
+- **Timing** (decided 2026-12-07). A text counts toward the first meeting announced strictly
+  after its release. Statements, Bank of England minutes and Norges Bank assessments (released
+  with the decision) count toward the next meeting; so do the minutes of the Fed (19 to 24 days
+  later), RBA (12 to 14), RBI (14 to 17), Banco de México (13 to 21) and the ECB accounts (21
+  to 43), except three released after an unscheduled meeting (Banco de México 2016-02, ECB and
+  Fed 2020-03), which count toward the meeting after it. Bank of Japan minutes
+  (26 to 74 days) count toward the meeting after next (99 of 100) or the one after that (1).
+  Each meeting gets at most one text of each role, except two that get two minutes: the Bank
+  of Japan's of 2020-07-15 and the ECB's of 2020-04-30 (the accounts of 12 and 18 March 2020);
+  the later-released one is used.
+- **Coverage.** Decision texts for every meeting but each bank's first and 53 of the Bank of
+  Korea's (statements of 2015-01 to 2020-05 not ingested); deliberation texts for every bank
+  but the Bank of Canada and the Bank of Korea, and for the SNB only from 2025-09 (5 meetings).
+- **Size.** Median sentences per text: statements 14 (Norges Bank) to 61 (RBI); minutes 61
+  (Norges Bank) to 432 (Banco de México). The ECB's decision text is the short press release
+  (median 15 sentences, most with no domestic-inflation sentence); its assessment is in the
+  press conference, outside version 1.
+
+### `validation_outcome.json` (does the stance predict the next decision?)
+
+Stage 3, route 3 of `docs/nlp_plan.md` (`src/cb_nlp/signals/validate.py`).
+
+```bash
+uv run python -m cb_nlp.signals.validate
+```
+
+**Model.** For the decision $y_t \in \{\text{cut}, \text{hold}, \text{hike}\} = \{0, 1, 2\}$ of a
+bank's meeting $t$, an ordered logit:
+
+$$P(y_t \le k) = F\bigl(\theta_k - \beta_{cut}\,\text{cut}_{t-1} - \beta_{hike}\,\text{hike}_{t-1} - \gamma\, z_t\bigr), \qquad F(a) = \frac{1}{1 + e^{-a}}$$
+
+$\text{cut}_{t-1}$ and $\text{hike}_{t-1}$ mark the bank's previous decision; $z_t$ is the stance
+of the text that counts toward $t$, standardised by the mean and standard deviation of the
+bank's earlier values (at least 8), so no later information enters; $\theta_0 < \theta_1$ are
+the cut points; $\gamma > 0$ means a more hawkish text makes a higher rate more likely. The
+baseline drops $\gamma z_t$.
+
+**Primary test**, fixed before any result was seen: $z_t$ from the stance of the decision text,
+against the baseline. **Score**: the log score, the mean over test meetings of
+$\log P(\text{actual decision})$. Saying 1/3 to each scores $\log(1/3) = -1.099$; giving the
+actual decision 0.50 every time scores $-0.693$. **Out of sample**: for each year from 2019,
+both models are fitted on the meetings before that year and predict that year's (training
+before 2019: 176 holds, 32 hikes, 7 cuts). The 95% interval resamples calendar quarters, since
+banks moved together in 2020 and 2022.
+
+| | Test meetings | Log score | Baseline | Gain [95%] |
+|---|---:|---:|---:|---|
+| **Primary: statement stance** | 653 (2019-2026) | -0.706 | -0.735 | **+0.029 [+0.008, +0.050]** |
+| Scheduled meetings only | 635 | -0.702 | -0.725 | +0.023 [+0.002, +0.045] |
+| Statement stance without WCB training sentences | 653 | -0.706 | -0.735 | +0.029 [+0.009, +0.049] |
+| Statement forward-looking stance | 648 | -0.713 | -0.733 | +0.020 [+0.003, +0.038] |
+| Minutes stance | 438 (from 2020) | -0.685 | -0.711 | +0.026 [-0.006, +0.055] |
+| Statement and minutes stance | 438 (from 2020) | -0.686 | -0.711 | +0.026 [-0.008, +0.057] |
+| Statement domestic inflation, activity, labour direction | 318 (from 2020) | -0.854 | -0.887 | +0.033 [-0.011, +0.073] |
+| Statement risk tilt | 653 | -0.767 | -0.735 | -0.032 [-0.116, +0.014] |
+
+- **What the gain means.** $e^{-0.706} = 0.494$ against $e^{-0.735} = 0.480$: the probability
+  given to the actual decision is about 3% higher (geometric mean), out of sample, in every
+  year but 2024 (gain by year 2019 to 2026: +0.022, +0.036, +0.033, +0.086, +0.016, -0.063,
+  +0.015, +0.089). By bank: positive for ten of eleven, largest for the Bank of Korea (+0.075),
+  RBA (+0.061) and Bank of Japan (+0.050), but about zero for the Fed (+0.002) and ECB
+  (+0.004); slightly negative for the Bank of England (-0.007).
+- **The baseline** knows the direction of the previous decision, not its size. A statement
+  announcing a large move may read as more hawkish or dovish for that reason alone, so part of
+  the gain may be the size of the last move.
+- **Size of the effect** (all 868 meetings with a $z$): $\gamma = 0.55$ (95% 0.37 to 0.80, by
+  quarters), so one standard deviation more hawkish multiplies the odds of the higher outcome
+  by $e^{0.55} = 1.73$. After a hike, the probability of another hike is 0.27, 0.40 and 0.53 at
+  $z = -1, 0, +1$; after a cut, of another cut 0.60, 0.46 and 0.33; after a hold, of a hike
+  0.05, 0.08 and 0.13.
+- **Accuracy** barely moves (0.655 against 0.660): holds are 64% of test decisions, and the
+  most probable outcome rarely changes. Repeating the last decision gets 0.752 right but gives
+  no probabilities, so it has no log score.
+- **Secondary results** (6 specifications besides the primary and its scheduled-only check):
+  minutes and topic directions point the same way with intervals that include zero, on fewer
+  meetings and a shorter test. Scoring starts once the training years hold 5 of each decision,
+  which for these subsets is 2020. That rule was added after the first run, which scored every
+  subset from 2019: there the topic-direction subset had no cut in its training years, gave
+  cuts a probability near 0 and scored -1.63 against -1.53, and the minutes stance gained
+  +0.045 [+0.013, +0.077] on 502 meetings. The threshold of 5 was chosen knowing that the
+  primary's training years hold 7 cuts, so the primary is unchanged by it. All fits converged.
+  The statement risk tilt is not informative: statements
+  rarely name a risk, so a bank's past standard deviation is often near zero and $z$ reaches
+  824; this says nothing about risk language, and a test of it needs the minutes or a measure
+  that is not standardised.
 
 ### `policy_decisions` (1,034 rows, one per meeting) and `policy_rates` (54,162 daily rows)
 
