@@ -62,21 +62,27 @@ def split(frame: pd.DataFrame, seed: int) -> dict[str, pd.DataFrame]:
     return {name: part.reset_index(drop=True) for name, part in one.groupby("split")}
 
 
-def scores(truth: pd.DataFrame, predicted: dict[str, list[int]]) -> dict[str, float]:
-    """Macro-F1 per task, and per-class F1 for stance, on the rows of ``truth``.
+def scores(
+    truth: pd.DataFrame, predicted: dict[str, list[int]], tasks: dict | None = None
+) -> dict[str, float]:
+    """Macro-F1 per task, and per-class F1 for stance, on the rows of ``truth``. ``tasks``
+    (name -> classes) defaults to the WCB tasks; a task other than stance gets its per-class
+    F1 too when ``tasks`` is given.
 
     ``predicted`` maps a task to predicted class indices, in the row order of ``truth``.
     """
     out: dict[str, float] = {}
-    for task, classes in TASKS.items():
+    for task, classes in (tasks or TASKS).items():
         if task not in predicted:
             continue
         labels = list(range(len(classes)))
         y, p = truth[f"y_{task}"].to_numpy(), predicted[task]
         out[task] = f1_score(y, p, labels=labels, average="macro", zero_division=0)
-        if task == "stance":
+        if task == "stance" or tasks is not None:
             each = f1_score(y, p, labels=labels, average=None, zero_division=0)
-            out.update({f"stance/{c}": float(v) for c, v in zip(classes, each, strict=True)})
+            out.update(
+                {f"{task}/{c or '(empty)'}": float(v) for c, v in zip(classes, each, strict=True)}
+            )
     return out
 
 

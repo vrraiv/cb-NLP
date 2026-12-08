@@ -92,12 +92,16 @@ your input or your work, **[later]** not needed for version 1.
 7. [ ] **[blocked: step 2] Agreement check.** Compare the Claude labels with the hand labels
    made blind; this is the accuracy of the training labels. Then audit about 100 Claude labels
    drawn at random from the run.
-8. [ ] **[next] Fine-tune the assessment and risk classifiers** on the Claude labels; their
-   accuracy is reported once step 7 is done.
-9. [ ] **[blocked: steps 4, 8] Validation, then signals.** `docs/nlp_plan.md`, stages 3 and 4.
-   Open decision for that stage: whether minutes released after the following meeting count
-   toward that later meeting (this is the Bank of Japan minutes question; both the minutes and
-   the Summary of Opinions are scored).
+8. [x] **Assessment and risk classifier.** RoBERTa-base with five heads (subject, topic,
+   direction, risk, risk_to) on the Claude labels; every labelable sentence scored in
+   `data/processed/segment_assess.parquet`. Test macro-F1 against the Claude labels: topic 0.90,
+   subject 0.86, direction 0.80, risk 0.69 (balanced risk 0.29, from about 25 examples).
+   Accuracy against people comes with step 7. Details under `segment_assess` in
+   `docs/data_catalogue.md`.
+9. [ ] **[next] Validation, then signals.** `docs/nlp_plan.md`, stages 3 and 4.
+   Decided 2026-12-07: a text counts toward the first meeting decided after its release, so
+   minutes released after the following meeting (Bank of Japan) count toward the meeting after
+   their release. A signal uses only text that existed before the decision it predicts.
 
 ## Track C: outcomes and macro data
 

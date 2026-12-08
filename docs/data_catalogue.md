@@ -870,6 +870,65 @@ Credentials come from `ant auth login` (run under WSL here, read from Windows by
 - **Cost**: $0.60 for Haiku, $5.05 for Opus, $6.08 with the tests on the hand sample. Every
   request read the codebook from cache.
 
+### `segment_assess` (one row per labelable sentence)
+
+The codebook's `subject`, `topic`, `direction`, `risk` and `risk_to` for every labelable
+sentence, from a classifier trained on the Claude labels (`src/cb_nlp/classify/assess.py`).
+
+```bash
+uv run --extra transformers python -m cb_nlp.classify.assess --baseline   # baselines, no GPU
+uv run --extra transformers python -m cb_nlp.classify.assess --seed 1     # one model (2 minutes)
+uv run --extra transformers python -m cb_nlp.classify.assess score        # this table
+```
+
+| Column | Meaning |
+|---|---|
+| `segment_id`, `translated` | As in `segments` |
+| `subject`, `topic`, `direction`, `risk`, `risk_to` | The most probable class of each field |
+| `p_<field>_<class>` | Calibrated probability of each class (`p_risk_to_empty` for no risk) |
+| `direction_score` | `p_direction_stronger - p_direction_weaker`, from -1 to +1 |
+
+- **Model.** `FacebookAI/roberta-base` with one head per field on the mean of its token
+  vectors, fine-tuned on the 5,000 Claude labels (`data/labels/llm_labels_run1.csv`). The
+  input is what the labelling model saw: the bank and whose economy is domestic, then the
+  sentence between its neighbours. Each head's loss weights a class by the inverse square root
+  of its frequency. Three models, one per split; each keeps its best validation epoch (5 or 6
+  of 6) and is calibrated by one temperature per field on its validation split; this table
+  averages their probabilities. Weights in `models/assess/` (not in git).
+- **Splits**: 70/15/15 by document within each bank, so that no document has sentences on both
+  sides; three seeds.
+- **Test macro-F1 against the Claude labels**, mean of the three splits (n-gram baseline and
+  word-list rules in brackets):
+
+  | Field | Classifier | n-grams | Rules |
+  |---|---:|---:|---:|
+  | `subject` | 0.86 | 0.72 | 0.61 |
+  | `topic` | 0.90 | 0.77 | 0.66 |
+  | `direction` | 0.80 | 0.47 | |
+  | `risk` | 0.69 | 0.49 | |
+  | `risk_to` | 0.71 | 0.41 | |
+
+  Spread across the splits 0.01 to 0.02, except `risk` (0.07) and `risk_to` (0.05), whose rare
+  classes have a handful of test sentences each. Per class: `subject` both 0.65; `topic` other
+  0.75, the rest 0.92 to 0.94; `direction` stronger 0.79, weaker 0.80, mixed 0.75, unchanged
+  0.73, none 0.92; `risk` upside 0.75, downside 0.68, unspecified 0.74, balanced 0.29 (about
+  25 balanced sentences in all 5,000). Expected calibration error 0.02 for every field.
+- **What the scores mean.** They measure how well the classifier reproduces the Claude labels.
+  How often those labels are right is measured on the hand labels made without seeing a
+  model's answer (`TODO.md`, track B, step 7). For scale: Claude Haiku and Opus agree on
+  topic 0.94 and direction 0.90 (share of sentences, not macro-F1).
+
+- **The corpus** (329,117 sentences, the same set as `segment_scores`; canonical statements and
+  minutes, 202,507): subject domestic 54%, none 23%, global 17%, both 6%; topic activity 25%,
+  inflation 23%, policy 20%, financial 18%, other 7%, labour 7%; direction none 41%, stronger
+  23%, weaker 20%, mixed 10%, unchanged 5%; risk none 88%, downside 5%, upside 4%, unspecified
+  3%, balanced 0.4%. Close to the Claude labels' shares weighted to the corpus.
+- **Face validity** (not a test: the decision is in the same documents). Mean
+  `direction_score` of domestic sentences in canonical statements and minutes, per meeting:
+  inflation -0.16 at cuts, -0.02 at holds, +0.18 at hikes (124, 674 and 165 meetings); labour
+  -0.25, +0.09, +0.28; activity -0.14, +0.10, +0.07. Mean downside-risk probability 0.052 at
+  cuts and 0.042 at hikes; upside 0.032 and 0.045.
+
 ### `policy_decisions` (1,034 rows, one per meeting) and `policy_rates` (54,162 daily rows)
 
 The outcome of each meeting: `rate_before`, `rate_after`, `change_bp`, `action` (cut / hold /

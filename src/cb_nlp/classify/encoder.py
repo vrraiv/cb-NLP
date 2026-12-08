@@ -113,7 +113,7 @@ def build(name: str, allow_download: bool = False):
     return tokenizer, multi_head(encoder, encoder.config.hidden_size, torch)
 
 
-def multi_head(encoder, hidden: int, torch):
+def multi_head(encoder, hidden: int, torch, tasks: dict | None = None):
     """The encoder with one linear layer per task (a factory, because torch is imported late)."""
 
     class _MultiHead(torch.nn.Module):
@@ -122,7 +122,7 @@ def multi_head(encoder, hidden: int, torch):
             self.encoder = encoder
             self.dropout = torch.nn.Dropout(0.1)
             self.heads = torch.nn.ModuleDict(
-                {task: torch.nn.Linear(hidden, len(c)) for task, c in wcb.TASKS.items()}
+                {task: torch.nn.Linear(hidden, len(c)) for task, c in (tasks or wcb.TASKS).items()}
             )
 
         def forward(self, input_ids, attention_mask):
@@ -147,7 +147,10 @@ def predict(model, tokenizer, texts: Sequence[str], *, max_tokens: int, batch_si
 
     device = next(model.parameters()).device
     order = sorted(range(len(texts)), key=lambda i: len(texts[i]))  # similar lengths together
-    out = {task: np.zeros((len(texts), len(c)), dtype=np.float32) for task, c in wcb.TASKS.items()}
+    out = {
+        task: np.zeros((len(texts), head.out_features), dtype=np.float32)
+        for task, head in model.heads.items()
+    }
     model.eval()
     with torch.no_grad():
         for rows in _batches(len(texts), batch_size, order):
@@ -174,11 +177,14 @@ def train(
     max_tokens: int = MAX_TOKENS,
     seed: int = 0,
     log: Callable[[str], None] = print,
+    tasks: dict | None = None,
+    class_weights: dict | None = None,
 ) -> dict:
     """Fine-tune in place and leave the weights of the best validation epoch in ``model``.
 
     With ``val_rows`` None (the production fit on all data) the last epoch is kept. Returns the
-    validation history.
+    validation history. ``tasks`` defaults to the WCB tasks; ``class_weights`` maps a task to a
+    weight per class for its cross-entropy (for rare classes).
     """
     import torch
 
@@ -186,7 +192,8 @@ def train(
     rng = np.random.default_rng(seed)
     device = next(model.parameters()).device
     texts = train_rows["text"].tolist()
-    targets = {t: torch.tensor(train_rows[f"y_{t}"].to_numpy()) for t in wcb.TASKS}
+    tasks = tasks or wcb.TASKS
+    targets = {t: torch.tensor(train_rows[f"y_{t}"].to_numpy()) for t in tasks}
     decay = [p for n, p in model.named_parameters() if p.ndim > 1]
     plain = [p for n, p in model.named_parameters() if p.ndim <= 1]
     optimiser = torch.optim.AdamW(
@@ -199,7 +206,14 @@ def train(
         lambda s: (s + 1) / warmup if s < warmup else max(0.0, (steps - s) / (steps - warmup)),
     )
     scaler = torch.amp.GradScaler(enabled=device.type == "cuda")
-    loss_fn = torch.nn.CrossEntropyLoss()
+    loss_fns = {
+        t: torch.nn.CrossEntropyLoss(
+            weight=torch.tensor(class_weights[t], dtype=torch.float32, device=device)
+            if class_weights and t in class_weights
+            else None
+        )
+        for t in tasks
+    }
     history, best, best_state = [], -1.0, None
     for epoch in range(1, epochs + 1):
         model.train()
@@ -211,7 +225,7 @@ def train(
             ).to(device)  # fmt: skip
             with torch.autocast(device.type, enabled=device.type == "cuda"):
                 logits = model(enc["input_ids"], enc["attention_mask"])
-            loss = sum(loss_fn(logits[t], targets[t][rows].to(device)) for t in wcb.TASKS)
+            loss = sum(loss_fns[t](logits[t].float(), targets[t][rows].to(device)) for t in tasks)
             optimiser.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.unscale_(optimiser)
@@ -223,9 +237,11 @@ def train(
         entry = {"epoch": epoch, "train_loss": running / n, "seconds": round(time.time() - started)}
         if val_rows is not None:
             logits = predict(model, tokenizer, val_rows["text"].tolist(), max_tokens=max_tokens)
-            found = wcb.scores(val_rows, {t: v.argmax(axis=1).tolist() for t, v in logits.items()})
-            entry.update({t: found[t] for t in wcb.TASKS})
-            entry["mean"] = float(np.mean([found[t] for t in wcb.TASKS]))
+            found = wcb.scores(
+                val_rows, {t: v.argmax(axis=1).tolist() for t, v in logits.items()}, tasks
+            )
+            entry.update({t: found[t] for t in tasks})
+            entry["mean"] = float(np.mean([found[t] for t in tasks]))
             if entry["mean"] > best:
                 best = entry["mean"]
                 best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}

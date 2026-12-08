@@ -148,4 +148,5 @@ Outputs: `segment_scores` (per sentence), `meeting_signals` (per bank, meeting, 
    - (c) LLM-labelled training sample (a few thousand sentences) for those three signals only,
      then fine-tune: best accuracy, uses the API once.
 2. Banxico Spanish: translate (default) or multilingual model.
-3. Whether minutes released after the following meeting count toward that later meeting.
+3. ~~Whether minutes released after the following meeting count toward that later meeting.~~
+   Decided 2026-12-07: a text counts toward the first meeting decided after its release.
