@@ -123,6 +123,15 @@ $e^{0.55} = 1.73$. Minutes and topic directions point the same way but their int
 zero; the statements' risk tilt cannot be tested this way. Details and the secondary
 specifications: `validation_outcome.json` in `docs/data_catalogue.md`.
 
+**Three more tests (2026-12-09)**, each fixed before it was run. (1) Risk: the minutes' balance
+of upside against downside risks to inflation and activity adds nothing to the stance of the
+same minutes ($-0.009$, $[-0.030, +0.010]$, 438 meetings). (2) Other banks: the mean stance of
+the other banks' latest statements adds $+0.037$ $[+0.001, +0.075]$ to the bank's own, nearly
+all of it in 2019 and 2022, when most banks turned together; a check made afterwards shows
+it is their recent decisions, not their words (those decisions alone add $+0.135$, and with
+them known the bank's own stance adds $+0.015$ $[+0.001, +0.029]$, half the primary's gain). (3) Press-conference opening
+statements: no gain on the 146 meetings that can be scored.
+
 ## Stage 4: signals
 
 Sentence scores aggregate to one value per bank, meeting and document role.
@@ -148,7 +157,8 @@ in place of stance; plus the share of sentences on the topic.
 - Explicit references to other central banks in the text are out of scope.
 
 Outputs: `segment_scores` (per sentence), `meeting_signals` (per bank, meeting, role), joined to
-`policy_decisions` and `meeting_macro`.
+`policy_decisions` and `meeting_macro`; `stance_panel` (per bank and month end, with the
+deviation from the other banks) and `stance_divergence` (per pair), built 2026-12-09.
 
 ## 6. Open decisions
 

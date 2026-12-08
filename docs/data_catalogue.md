@@ -988,7 +988,7 @@ uv run --extra transformers python -m cb_nlp.classify.assess score        # this
   cuts and 0.047 at hikes; upside 0.035 and 0.049. (Earlier models: inflation -0.16, -0.02,
   +0.18; labour -0.25, +0.09, +0.28.)
 
-### `meeting_signals` (1,746 rows, one per bank, meeting and document role)
+### `meeting_signals` (2,198 rows, one per bank, meeting, document role and variant)
 
 The sentence scores of each text averaged into signals (`src/cb_nlp/signals/meeting.py`).
 
@@ -998,13 +998,16 @@ uv run python -m cb_nlp.signals.meeting
 
 | Column | Meaning |
 |---|---|
-| `bank`, `meeting_id`, `doc_role` | The meeting the text belongs to; `decision_text` or `deliberation_text` |
-| `doc_id`, `release_date` | The canonical text of that meeting and role, and its release date |
+| `bank`, `meeting_id`, `doc_role` | The meeting the text belongs to; `decision_text`, `deliberation_text` or `pressconf_text` |
+| `variant` | `canonical` (1,746 rows: the canonical statement or minutes, version 1), `summary_of_opinions` (88: Bank of Japan) or `opening` (364: the opening statement of a press conference) |
+| `doc_id`, `release_date` | The text and its release date |
 | `counts_toward` | The bank's first meeting announced after `release_date` (null after the last meeting) |
 | `n_sentences` | Its labelable sentences with scores |
 | `stance`, `stance_no_wcb`, `stance_forward` | Mean $p_{hawk} - p_{dove}$, over the sentences not `irrelevant`; without the WCB training sentences; forward-looking ones only |
+| `se_stance` | Standard deviation of those sentence scores over $\sqrt{n}$: the sampling error of `stance` (sentences treated as independent, so if anything too small) |
 | `dir_<subject>_<topic>`, `share_<subject>_<topic>` | Mean `direction_score` of the sentences on the topic about the domestic or global economy (`both` counts for each), and their share of the text |
 | `risk_<class>`, `risk_tilt`, `risk_tilt_<topic>` | Mean probability of each risk class; upside minus downside; the same on hard labels for risks to activity or inflation |
+| `risk_balance` | `risk_tilt_inflation + risk_tilt_activity`: sentences naming an upside risk to inflation or activity minus those naming a downside risk to either, per sentence of the text. Both upside risks argue for tighter policy; risks to financial conditions and to "other" have no policy sign and are left out |
 | `n_<signal>` | Sentences behind each mean; a signal with none is null, not 0 |
 
 $$\text{stance}(b, m, r) = \frac{1}{n}\sum_{i=1}^{n} \bigl(p_{hawk}(i) - p_{dove}(i)\bigr)$$
@@ -1030,6 +1033,86 @@ $+0.8$, 4 at $-0.6$ and 5 at $0$ scores $(4.8 - 2.4)/15 = 0.16$.
   (Norges Bank) to 432 (Banco de México). The ECB's decision text is the short press release
   (median 15 sentences, most with no domestic-inflation sentence); its assessment is in the
   press conference, outside version 1.
+- **Bank of Japan Summary of Opinions** (`summary_of_opinions`, 88 from 2015-12; median 59
+  sentences). Released 7 to 21 days after the meeting, so it counts toward the next meeting,
+  one meeting earlier than the minutes. A series of its own: it is a list of members'
+  opinions, not comparable in level with the minutes.
+- **Press-conference opening statements** (`opening`, beyond version 1): Bank of England 49
+  (its separate opening remarks), ECB 95, Fed 80, RBI 48, Bank of Korea 36 (from 2022-07),
+  SNB 33 (introductory remarks, two or more a year), RBA 23 (from 2024); median 23 to 75
+  sentences. In a transcript the opening is what the officials say before the first question;
+  a transcript with no question found, or with fewer than 5 such sentences, has none (19 RBI
+  transcripts). Answers are left out: they need the question they answer (`TODO.md`, track A,
+  step 10). Use `stance` only: the codebook's fields come from a classifier trained on
+  statements and minutes.
+
+### `stance_panel` (3,861 rows) and `stance_divergence` (12,403 rows): banks side by side
+
+Each bank's latest stance at every month end from 2015-01 to 2026-11, and how far it is from the
+other banks' (`src/cb_nlp/signals/panel.py`).
+
+```bash
+uv run python -m cb_nlp.signals.panel
+uv run python -m cb_nlp.signals.plot [statement|deliberation|pressconf]   # -> docs/figures/
+```
+
+For bank $b$ and month end $t$, $x_b(t)$ is the `stance` of the bank's latest text released on
+or before $t$, no older than 120 days and with at least 5 scored sentences. Levels are not comparable across banks, so each
+series is standardised within its bank, and compared with the others:
+
+$$z_b(t) = \frac{x_b(t) - \bar{x}_b}{s_b}, \qquad \text{deviation}_b(t) = z_b(t) - \frac{1}{|A|}\sum_{a \in A} z_a(t), \qquad D(a, b, t) = z_a(t) - z_b(t)$$
+
+with $A$ the other banks that have a value at $t$ (at least 5). $\text{deviation}_b > 0$: the
+bank sounds more hawkish, relative to its own habit, than the others do relative to theirs.
+A bank at $z = +1.0$ when the others average $+1.4$ has a deviation of $-0.4$: hawkish by its
+own standards, and still the dovish one of the group.
+
+| Column | Meaning |
+|---|---|
+| `series` | `statement` (canonical decision texts, 11 banks), `deliberation` (canonical minutes, 9 banks; for the Bank of Japan the Summary of Opinions) or `pressconf` (opening statements, 7 banks) |
+| `bank`, `date` | Bank and month end |
+| `meeting_id`, `doc_id`, `release_date`, `age_days` | The text behind the value and its age at `date` |
+| `value`, `n` | Its `stance` and the sentences behind it |
+| `z_full`, `z_expanding` | $z_b(t)$ with $\bar{x}_b$, $s_b$ over all of the bank's texts (to describe), or over its earlier texts only, at least 8 (to predict: nothing unknown at $t$) |
+| `z_se` | Sampling error of `z_full` (`se_stance` over $s_b$) |
+| `others_<kind>`, `n_others_<kind>`, `deviation_<kind>` | The other banks' mean, how many they are, and the bank's deviation, for each $z$ |
+
+`stance_divergence` has one row per series, month end and pair $a < b$ with both values:
+`divergence_full`, `divergence_expanding` and `divergence_se` $= \sqrt{z\_se_a^2 + z\_se_b^2}$.
+
+- **How much is noise.** A statement is short, so its stance carries sampling error: the
+  median `z_se` is 0.43 for statements, 0.36 for opening statements and 0.26 for minutes;
+  the share of the variance of $z$ that is not sampling error is 0.78, 0.85 and 0.92. For a
+  pair the errors add: median `divergence_se` 0.63 for statements against a standard deviation
+  of $D$ of 1.00, and $|D| > 2\,\text{se}$ in 19% of pair-months (minutes: 0.37, 0.86 and 37%).
+  One month's divergence between two banks' statements is mostly noise; use the deliberation
+  series, an average over months, or `deviation` (the others' mean is an average of up to ten).
+- **Banks move together.** The mean correlation between two banks' statement $z$ is 0.52, and
+  45% of the variance of $z$ is common to the banks. The mean $z$ by year: -0.83 in 2015, -1.20
+  in 2020, +1.15 in 2022, +0.75 in 2023, -0.11 in 2025, +0.93 in 2026.
+- **Texts too short to score** (found on the first chart, where the ECB sat flat at +0.65 for
+  two years). 35 statements have fewer than 5 scored sentences: 16 of the ECB's (the one-line
+  "rates unchanged" notices of 2015 and 2016, each scoring -0.016), 7 of the Bank of England's,
+  6 of the Bank of Japan's, 5 of Norges Bank's and 1 of the Fed's. They have no value here, so
+  the ECB's statement series starts in 2016-03. They are still in `meeting_signals` (see
+  `n_stance`) and in the tests fixed before this was found; a check without them is in
+  `validation_outcome.json`.
+- **Bank of Japan statements come in two formats.** In the months of the Outlook Report
+  (January, April, July, October) the assessment is in that report and the statement is often
+  short: from 2021-04 to 2023-01, 11 to 14 sentences scoring about -0.42, against -0.12 to
+  -0.28 for the 30 to 40 sentences of the other months. So the series zigzags and has the
+  largest spread of deviations (1.20). For the Bank
+  of Japan prefer the deliberation series (its Summary of Opinions).
+- **55 pairs, 10 contrasts.** With 11 banks the pairs are not independent:
+  $D(a, b) \approx \text{deviation}_a - \text{deviation}_b$.
+- **Gaps.** The Bank of Korea enters the statement series in 2020-07; the SNB decides
+  quarterly, so its value is up to 100 days old; SNB opening statements and Bank of England
+  ones come two to four times a year and lapse after 120 days. `n_others` says how many banks
+  are behind each mean (5 to 10 for statements).
+- **Not validated against an outcome.** The table describes; nothing here shows that a
+  deviation predicts anything. The one test run is of the common tone, not of divergence, and
+  it does not survive a control for the other banks' decisions (`validation_outcome.json`
+  below). A test of what divergence is for needs exchange rates or yield differentials.
 
 ### `validation_outcome.json` (does the stance predict the next decision?)
 
@@ -1086,7 +1169,8 @@ banks moved together in 2020 and 2022.
 - **Accuracy** barely moves (0.655 against 0.660): holds are 64% of test decisions, and the
   most probable outcome rarely changes. Repeating the last decision gets 0.752 right but gives
   no probabilities, so it has no log score.
-- **Secondary results** (6 specifications besides the primary and its scheduled-only check):
+- **Secondary results** (6 specifications besides the primary and its scheduled-only check;
+  21 in the file with the three groups and five checks added on 2026-12-09, below):
   minutes and topic directions point the same way with intervals that include zero, on fewer
   meetings and a shorter test. Scoring starts once the training years hold 5 of each decision,
   which for these subsets is 2020. That rule was added after the first run, which scored every
@@ -1098,6 +1182,82 @@ banks moved together in 2020 and 2022.
   rarely name a risk, so a bank's past standard deviation is often near zero and $z$ reaches
   824; this says nothing about risk language, and a test of it needs the minutes or a measure
   that is not standardised.
+
+**Three more questions** (2026-12-09), each with its test fixed in the module before it was
+run. The model is the same ordered logit with a different baseline; the gain is always over
+the baseline named.
+
+| | Over | Test meetings | Log score | Baseline score | Gain [95%] |
+|---|---|---:|---:|---:|---|
+| **Risk primary: minutes risk balance** | last decision + minutes stance | 438 (from 2020) | -0.694 | -0.685 | **-0.009 [-0.030, +0.010]** |
+| Minutes risk balance | last decision | 438 | -0.714 | -0.711 | -0.003 [-0.038, +0.032] |
+| Minutes inflation and activity risk tilts | last decision + minutes stance | 438 | -0.698 | -0.685 | -0.013 [-0.036, +0.008] |
+| Statement risk balance | last decision + statement stance | 653 (from 2019) | -0.707 | -0.706 | -0.001 [-0.026, +0.022] |
+| **Cross-bank primary: other banks' statement stance** | last decision + own statement stance | 653 (from 2019) | -0.669 | -0.705 | **+0.037 [+0.001, +0.075]** |
+| Other banks' statement stance | last decision | 675 | -0.676 | -0.742 | +0.066 [+0.016, +0.123] |
+| Press conference opening stance | last decision + statement stance | 146 (from 2023) | -0.786 | -0.741 | -0.045 [-0.100, +0.000] |
+| Press conference opening stance | last decision | 146 | -0.770 | -0.751 | -0.019 [-0.077, +0.037] |
+
+- **Risk: no gain.** The measure is $d_t = 100\,(r_t - \bar{r}_{b,<t})$: the `risk_balance`
+  $r_t$ of the minutes that count toward $t$, less the mean of the bank's earlier values, in
+  net upside-risk sentences per 100 sentences. It is not divided by the bank's own spread (the
+  cause of the 824 above); the coefficient absorbs the scale. Minutes naming 4 upside and 9
+  downside risks in 250 sentences have $r = -0.02$; if the bank's habit is $-0.01$, $d = -1$.
+  In sample the coefficient has the expected sign, 0.053 per unit (95% -0.004 to +0.119; one
+  standard deviation of $d$ is 3.4, so $e^{0.053 \times 3.4} = 1.20$ on the odds), but out of
+  sample it adds nothing to the stance of the same minutes, with which it correlates 0.47:
+  a text that lists upside risks already reads as hawkish. This is a small test (438 meetings,
+  where minutes stance itself has an interval including zero), so it shows that the risk
+  balance carries no large extra signal, not that it carries none.
+- **Other banks: a gain from two episodes, and not from their words** (see the checks below). `o_dec_stance` is the mean $z$ of the other
+  banks' latest statements released before the announcement (at least 5 banks, none older than
+  120 days). Added to the bank's own stance it raises the log score by +0.037; on its own it
+  does better than the bank's own stance (+0.066 against +0.029). Coefficients (862 meetings):
+  own 0.35 (95% 0.15 to 0.61), others 0.76 (0.44 to 1.12); the two correlate 0.57 and the
+  others' mean has a standard deviation of 0.84. After a hike, with own $z = 0$, the
+  probability of another hike is 0.22, 0.29 and 0.37 with the others at $-0.5$, 0 and $+0.5$.
+  Read $0.35\,z_{own} + 0.76\,o = 0.35\,(z_{own} - o) + 1.11\,o$: what matters most is the
+  common tone, and the bank's deviation from it counts for about a third as much. This is a
+  test of the common tone, not of divergence: with its own stance fixed, a bank is more likely
+  to hike when the others sound hawkish, that is, it is pulled toward the group. The gain by
+  year is +0.073 in 2019, +0.221 in 2022 and between -0.041 and +0.024 in the other six: it
+  comes from the two turns that most banks made together, and the lower end of the interval
+  (+0.001) says how little that is as evidence. By bank: positive for nine of eleven, largest
+  for RBI (+0.108), Bank of Korea (+0.076), Bank of England (+0.063) and the Fed (+0.059);
+  negative for the SNB (-0.045) and Bank of Japan (-0.006).
+- **Press-conference opening statements: no gain, on a short test.** Only seven banks have
+  them, and their training years hold 5 hikes only from 2023, which leaves 146 test meetings.
+  In sample the opening statement takes the statement's place (coefficients 0.62 and -0.04,
+  301 meetings), but out of sample it scores below the baseline, also for the ECB (-0.078 on
+  its own, 31 meetings), whose decision release is short. Not evidence either way yet.
+
+**Checks made after seeing the results** (2026-12-09; not tests, since they were chosen
+knowing the numbers above). `others_action` is the mean of the other banks' latest decisions
+before the announcement (cut $-1$, hold 0, hike $+1$; at least 5 banks, none older than 120
+days).
+
+| | Over | Test meetings | Log score | Baseline score | Gain [95%] |
+|---|---|---:|---:|---:|---|
+| The other banks' last decisions | own last decision | 675 | -0.601 | -0.736 | +0.135 [+0.063, +0.218] |
+| Statement stance | own and the other banks' last decisions | 653 | -0.598 | -0.612 | +0.015 [+0.001, +0.029] |
+| Other banks' statement stance | own stance, own and the other banks' last decisions | 653 | -0.614 | -0.597 | -0.017 [-0.037, +0.001] |
+| Statement stance, texts of 5+ sentences | own last decision | 639 | -0.701 | -0.735 | +0.035 [+0.014, +0.056] |
+| Other banks' statement stance, texts of 5+ sentences | own last decision + own stance | 639 | -0.671 | -0.700 | +0.030 [-0.007, +0.068] |
+
+- **What the other banks just did says far more than any text.** Their last decisions alone
+  add +0.135, nearly five times the primary's +0.029: when most banks have just hiked, a bank
+  is likely to hike. With `others_action` at 0 and at $+0.5$ (half of the others hiked), and
+  its coefficient of 2.84, the odds of the higher outcome differ by $e^{1.42} = 4.1$.
+- **The other banks' words add nothing to their deeds.** With the other banks' decisions in
+  the baseline, their stance has a coefficient of -0.03 and a gain of -0.017: the cross-bank
+  gain above was their recent decisions seen through their statements.
+- **The bank's own stance keeps about half its gain** when the other banks' decisions are
+  known: +0.015 against +0.029, coefficient 0.49, with an interval that only just excludes
+  zero; by bank it is positive for six of eleven and comes mostly from the Bank of Japan
+  (+0.105) and the Bank of Korea (+0.059). So the primary result holds, but part of what the
+  statement stance captured was the cycle that all banks were in.
+- **Short texts.** Leaving out the 35 statements of fewer than 5 sentences raises the primary
+  gain a little (+0.035) and leaves the cross-bank gain with an interval that includes zero.
 
 ### `policy_decisions` (1,034 rows, one per meeting) and `policy_rates` (54,162 daily rows)
 

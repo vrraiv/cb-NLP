@@ -6,11 +6,11 @@ should be done. Details for each bank are in `data/ingest_findings.md` (local, n
 Marks: **[next]** can start now, **[blocked: ...]** waits on the thing named, **[you]** needs
 your input or your work, **[later]** not needed for version 1.
 
-## Where things stand (2026-12-08)
+## Where things stand (2026-12-09)
 
 - **Waiting on you:** hand labels on the sample (track B, step 2).
-- **In progress:** nothing. Version 1 signals and their first validation are done (track B,
-  step 9).
+- **In progress:** nothing. Version 1 signals, their validation and the cross-bank panel are
+  done (track B, step 9).
 - **Blocked:** the accuracy of the Claude labels waits on the blind hand labels (track B, steps 2 and 7).
 
 ## Track A: corpus and sentence table
@@ -115,11 +115,23 @@ your input or your work, **[later]** not needed for version 1.
      statement stance adds +0.029 to the log score per meeting (95% +0.008 to +0.050) over the
      direction of the previous decision alone; positive for ten of eleven banks, but about
      zero for the Fed and ECB. Details under `validation_outcome.json` in `docs/data_catalogue.md`.
-   - [ ] **[later] Next steps for the signals.** Press-conference text (the ECB's assessment
-     is there, not in its decision release; needs track A step 10); the Bank of Japan's Summary
-     of Opinions (released a week after the meeting, against 26 to 74 days for its minutes);
-     a risk measure that can be tested (from the minutes, not standardised); cross-bank
-     divergence (stage 4).
+   - [x] **A risk measure that can be tested.** `risk_balance` (upside minus downside risks
+     to inflation and activity, per sentence), less the bank's earlier mean, not standardised.
+     It adds nothing to the stance of the same minutes (-0.009, 95% -0.030 to +0.010).
+   - [x] **Cross-bank divergence.** `stance_panel.parquet` (each bank's latest stance at each
+     month end, standardised within the bank, and its deviation from the other banks) and
+     `stance_divergence.parquet` (pairs); charts in `docs/figures/`. The other banks' stance
+     adds +0.037 (95% +0.001 to +0.075) to the bank's own in predicting its next decision, but
+     a later check shows that is their recent decisions, not their words: those alone add
+     +0.135, and with them known the bank's own stance adds +0.015 (95% +0.001 to +0.029).
+     Divergence itself is described, not validated. One month's divergence between two
+     statements is mostly noise; 35 statements are too short to score (see the catalogue).
+   - [x] **Bank of Japan Summary of Opinions** as its own series in `meeting_signals` and as
+     the Bank of Japan's entry in the deliberation panel.
+   - [x] **Press-conference opening statements** (7 banks) in `meeting_signals` and the panel;
+     no gain on the 146 meetings that can be scored. Answers still need track A, step 10.
+   - [ ] **[later] What divergence is for.** Test `deviation` against later moves in exchange
+     rates and yield differentials (needs track C, step 6), not only the bank's own decision.
 
 ## Track C: outcomes and macro data
 
