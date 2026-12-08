@@ -37,6 +37,23 @@ def test_split_keeps_documents_whole_and_is_reproducible():
     assert not assess.split(rows, 2)["test"].equals(parts["test"])
 
 
+def test_a_later_label_file_never_moves_a_document_of_an_earlier_one():
+    first = _rows().assign(run=1)
+    later = _rows(n_docs=40).assign(run=2)
+    later["segment_id"] = later["segment_id"] + "_r2"  # new sentences, some in run 1 documents
+    both = pd.concat([first, later], ignore_index=True)
+    alone, together = assess.split(first, 3), assess.split(both, 3)
+    for name in alone:
+        old = set(alone[name]["segment_id"])
+        assert old == set(together[name].loc[together[name]["run"] == 1, "segment_id"])
+        # a run 2 sentence of a run 1 document sits in that document's split
+        shared = together[name][together[name]["doc_id"].isin(alone[name]["doc_id"])]
+        assert set(shared["doc_id"]) <= set(alone[name]["doc_id"])
+    docs = [set(p["doc_id"]) for p in together.values()]
+    assert not (docs[0] & docs[1] or docs[0] & docs[2] or docs[1] & docs[2])
+    assert len(set(together["test"]["doc_id"]) - set(alone["test"]["doc_id"])) > 0
+
+
 def test_class_weights_favour_rare_classes():
     rows = pd.DataFrame({f"y_{t}": [0] * 9 + [1] for t in assess.TASKS})
     w = assess.class_weights(rows)["risk"]

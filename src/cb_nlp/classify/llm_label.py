@@ -270,6 +270,12 @@ def agreement(rows: pd.DataFrame, labelled: pd.DataFrame) -> pd.DataFrame:
 # --------------------------------------------------------------------------------------------
 
 SAMPLE_SEED = 20261207
+# Words that mark a sentence as likely to state a risk; a second run is drawn from such sentences
+# because risks are rare (about one sentence in eight).
+RISK_TERMS = re.compile(
+    r"(?i)\b(?:risks?|uncertain(?:ty|ties)?|could|might|scenarios?|upside|downside|vulnerab\w*"
+    r"|tail|threats?|balance of risks|were to|should .{0,40} (?:prove|turn out)|in the event)\b"
+)
 
 
 def training_sample(segments: pd.DataFrame, n: int = 5000, seed: int = SAMPLE_SEED,
@@ -460,7 +466,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--effort", default=EFFORT, choices=("low", "medium", "high"))
     parser.add_argument("--draw", type=int, help="draw this many sentences into the run folder")
     parser.add_argument(
-        "--submit", help="send part of the drawn sample: first:K, random:K, rest, or unsure:MODEL"
+        "--risk-terms", action="store_true", help="draw only sentences with risk words"
+    )
+    parser.add_argument(
+        "--submit",
+        help="send part of the drawn sample: first:K, random:K, rest, unsure:MODEL[:K]",
     )
     parser.add_argument(
         "--part", default="main", help="name of the part (a folder under the model)"
@@ -491,12 +501,21 @@ def main(argv: list[str] | None = None) -> int:
 
         segments = pd.read_parquet(translate.SEGMENTS)
         held = set(hand_sample()["segment_id"])
-        rows = with_context(training_sample(segments, args.draw, exclude=held), segments)
+        for other in OUT_DIR.glob("*/sample.parquet"):  # never draw a sentence twice
+            if other.parent != args.run:
+                held |= set(pd.read_parquet(other)["segment_id"])
+        pool = segments
+        if args.risk_terms:
+            pool = segments[
+                segments["text"].str.contains(RISK_TERMS) | (segments["language"] != "en")
+            ]
+        rows = with_context(training_sample(pool, args.draw, exclude=held), segments)
+        if args.risk_terms:  # Spanish was kept above; keep the translations with the words
+            rows = rows[rows["text"].str.contains(RISK_TERMS)].reset_index(drop=True)
         args.run.mkdir(parents=True, exist_ok=True)
         rows.to_parquet(args.run / "sample.parquet", index=False)
-        print(
-            f"{len(rows):,} sentences from {rows['doc_id'].nunique():,} documents -> {args.run / 'sample.parquet'}"
-        )
+        n_docs = rows["doc_id"].nunique()
+        print(f"{len(rows):,} sentences from {n_docs:,} documents -> {args.run / 'sample.parquet'}")
         print(rows.groupby(["bank", "doc_role"]).size().unstack(fill_value=0).to_string())
         return 0
     if args.submit:
@@ -505,10 +524,13 @@ def main(argv: list[str] | None = None) -> int:
         for folder in (args.run / args.model).glob("*/"):
             if (folder / "sample.parquet").exists():
                 sent |= set(pd.read_parquet(folder / "sample.parquet")["segment_id"])
-        if args.submit.startswith("unsure:"):
-            other, _ = model_labels(args.run, args.submit.split(":", 1)[1])
+        if args.submit.startswith("unsure:"):  # unsure:MODEL, or unsure:MODEL:K for a random K
+            _, first, k = (args.submit + ":").split(":")[:3]
+            other, _ = model_labels(args.run, first)
             unsure = set(other.loc[other["unsure"].fillna(False).astype(bool), "segment_id"])
             part = rows[rows["segment_id"].isin(unsure) & ~rows["segment_id"].isin(sent)]
+            if k:
+                part = part.sample(min(int(k), len(part)), random_state=SAMPLE_SEED)
         else:
             part = take(rows, args.submit, done=sent)
         if (args.run / args.model / args.part / "batch.json").exists():

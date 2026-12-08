@@ -870,6 +870,38 @@ Credentials come from `ant auth login` (run under WSL here, read from Windows by
 - **Cost**: $0.60 for Haiku, $5.05 for Opus, $6.08 with the tests on the hand sample. Every
   request read the codebook from cache.
 
+### `data/labels/llm_labels_run2.csv` (2,978 rows, Claude labels of risk sentences)
+
+More risk examples for the classifier: run 1 had 587 sentences with a risk and 29 balanced
+ones. Same codebook and prompt as run 1 (0.2, `c0e7dc9d81cd`), same columns; made on
+2026-12-07; batch ids in `data/labels/llm/run2/`.
+
+```bash
+uv run --extra llm python -m cb_nlp.classify.llm_label --draw 3300 --risk-terms --run data/labels/llm/run2
+uv run --extra llm python -m cb_nlp.classify.llm_label --submit rest --part main --model claude-haiku-5-5 --run data/labels/llm/run2
+uv run --extra llm python -m cb_nlp.classify.llm_label --submit unsure:claude-haiku-5-5:1200 --part unsure --model claude-opus-5-5 --run data/labels/llm/run2
+uv run --extra llm python -m cb_nlp.classify.llm_label --submit unsure:claude-haiku-5-5 --part unsure2 --model claude-opus-5-5 --run data/labels/llm/run2
+uv run --extra llm python -m cb_nlp.classify.llm_label --export claude-haiku-5-5 claude-opus-5-5 --run data/labels/llm/run2 --csv data/labels/llm_labels_run2.csv
+```
+
+- **Sample.** Drawn like run 1 (square-root shares by bank and document role, seed 20261207)
+  but only from sentences with a risk word (`llm_label.RISK_TERMS`: risk, uncertainty, could,
+  might, scenario, upside, downside, vulnerable, tail, threat, "were to", "in the event", ...);
+  Spanish sentences qualify by their English translation. 3,300 drawn, 2,978 kept (Spanish
+  sentences whose translation lacks the words, or with no usable translation, dropped), from
+  1,187 documents; none in run 1 or the hand
+  sample. Picked on the words, not on the label: a label means what it means in run 1, but the
+  file is not a sample of the corpus, so `weight` stands for the risk-word sentences only.
+- **Models.** Haiku labelled all 2,978 and was unsure of 1,498 (50%, against 28% in run 1).
+  Opus labelled all 1,498, in two parts (a random 1,200, then the other 298); the label is
+  Opus's answer there and Haiku's elsewhere. On the 1,498 the two agree on risk 0.75, direction
+  0.85, all five 0.49: these are the hard sentences, and Opus too marked 1,109 of them unsure.
+- **Contents** (unweighted): risk none 42%, downside 20%, unspecified 19%, upside 14%, balanced
+  4% (1,723 with a risk, 129 balanced); `risk_to` activity 713, inflation 679, financial 200,
+  other 72, labour 59; direction none 72%.
+- **Cost**: $0.45 for Haiku, $4.95 for Opus ($3.30 per 1,000 sentences, against $2.90 in run 1:
+  the risk sentences take longer answers); $5.40 in all.
+
 ### `segment_assess` (one row per labelable sentence)
 
 The codebook's `subject`, `topic`, `direction`, `risk` and `risk_to` for every labelable
@@ -877,7 +909,7 @@ sentence, from a classifier trained on the Claude labels (`src/cb_nlp/classify/a
 
 ```bash
 uv run --extra transformers python -m cb_nlp.classify.assess --baseline   # baselines, no GPU
-uv run --extra transformers python -m cb_nlp.classify.assess --seed 1     # one model (2 minutes)
+uv run --extra transformers python -m cb_nlp.classify.assess --seed 1     # one model (a few minutes)
 uv run --extra transformers python -m cb_nlp.classify.assess score        # this table
 ```
 
@@ -889,30 +921,49 @@ uv run --extra transformers python -m cb_nlp.classify.assess score        # this
 | `direction_score` | `p_direction_stronger - p_direction_weaker`, from -1 to +1 |
 
 - **Model.** `FacebookAI/roberta-base` with one head per field on the mean of its token
-  vectors, fine-tuned on the 5,000 Claude labels (`data/labels/llm_labels_run1.csv`). The
-  input is what the labelling model saw: the bank and whose economy is domestic, then the
-  sentence between its neighbours. Each head's loss weights a class by the inverse square root
-  of its frequency. Three models, one per split; each keeps its best validation epoch (5 or 6
-  of 6) and is calibrated by one temperature per field on its validation split; this table
-  averages their probabilities. Weights in `models/assess/` (not in git).
+  vectors, fine-tuned on the 7,978 Claude labels of `data/labels/llm_labels_run1.csv` (a
+  sample of the corpus) and `..._run2.csv` (sentences with risk words). The input is what the
+  labelling model saw: the bank and whose economy is domestic, then the sentence between its
+  neighbours. Each head's loss weights a class by the inverse square root of its frequency.
+  Three models, one per split; each keeps its best validation epoch and is calibrated by one
+  temperature per field on the run 1 sentences of its validation split (run 2 is not a sample
+  of the corpus); this table averages their probabilities. Weights in `models/assess/` (not in
+  git); the earlier models, trained on run 1 alone, in `models/assess_run1only/` with their
+  scores in `segment_assess_run1only.parquet`, for comparison.
 - **Splits**: 70/15/15 by document within each bank, so that no document has sentences on both
-  sides; three seeds.
-- **Test macro-F1 against the Claude labels**, mean of the three splits (n-gram baseline and
-  word-list rules in brackets):
+  sides; three seeds. Run 1's documents are split exactly as when run 1 was the only file, so
+  the run 1 test sentences (746, 755 and 699) are the ones the earlier models were tested on.
+- **Test macro-F1 against the Claude labels**, on the run 1 test sentences, mean of the three
+  splits; beside it the classifier trained on run 1 alone, the n-gram baseline (also trained
+  on run 1 alone) and the word-list rules, all on the same test sentences:
 
-  | Field | Classifier | n-grams | Rules |
-  |---|---:|---:|---:|
-  | `subject` | 0.86 | 0.72 | 0.61 |
-  | `topic` | 0.90 | 0.77 | 0.66 |
-  | `direction` | 0.80 | 0.47 | |
-  | `risk` | 0.69 | 0.49 | |
-  | `risk_to` | 0.71 | 0.41 | |
+  | Field | Classifier | Run 1 alone | n-grams (run 1) | Rules |
+  |---|---:|---:|---:|---:|
+  | `subject` | 0.86 | 0.86 | 0.72 | 0.61 |
+  | `topic` | 0.92 | 0.90 | 0.77 | 0.66 |
+  | `direction` | 0.82 | 0.80 | 0.47 | |
+  | `risk` | 0.76 | 0.69 | 0.49 | |
+  | `risk_to` | 0.72 | 0.71 | 0.41 | |
 
-  Spread across the splits 0.01 to 0.02, except `risk` (0.07) and `risk_to` (0.05), whose rare
-  classes have a handful of test sentences each. Per class: `subject` both 0.65; `topic` other
-  0.75, the rest 0.92 to 0.94; `direction` stronger 0.79, weaker 0.80, mixed 0.75, unchanged
-  0.73, none 0.92; `risk` upside 0.75, downside 0.68, unspecified 0.74, balanced 0.29 (about
-  25 balanced sentences in all 5,000). Expected calibration error 0.02 for every field.
+  Paired by split, `risk` gains 0.02 to 0.11 on every split, and no field loses more than
+  0.01 on any. Spread across the splits 0.01 to 0.05, `risk` 0.12 (0.83, 0.74, 0.72). Per
+  class: `subject` both 0.65; `topic` other 0.81, the rest 0.92 to 0.95; `direction` stronger
+  0.84, weaker 0.83, mixed 0.77, unchanged 0.71, none 0.93; `risk` upside 0.79 (0.75 before),
+  downside 0.75 (0.68), unspecified 0.76 (0.74), balanced 0.53 (0.29; 14 balanced test
+  sentences over the three splits, so noisy). On the run 2 test sentences (478 a split, 67
+  balanced in all), `risk` 0.82 against 0.69 for the earlier models (gains 0.10 to 0.14 by
+  split), balanced 0.86 against 0.38. Expected calibration error on run 1 test 0.02 for every
+  field but `direction` (0.033; 0.024 before, within the noise of about 730 sentences).
+- **No over-triggering.** The predicted share of sentences with a risk on the run 1 test
+  sentences is 12.2% (Claude labels 11.8%). In the corpus, among the 279,664 sentences without
+  a risk word, 3.5% get a risk (2.9% before; 2,490 changed from none to a risk). Of eight of
+  those read, about half are risks ("Rising: (i) persisting core inflation at high levels; ...",
+  "wage formation warranted careful monitoring"); the rest are forecasts or remarks with a hint
+  of caution.
+- **How the comparison was made.** A one-off: the earlier models (`models/assess_run1only/`,
+  not in git) and the new ones scored the same test sentences of each split, and the two
+  corpus tables were compared on sentences with and without a risk word. The scripts were not
+  kept; the numbers above are the record.
 - **What the scores mean.** They measure how well the classifier reproduces the Claude labels.
   How often those labels are right is measured on the hand labels made without seeing a
   model's answer (`TODO.md`, track B, step 7). For scale: Claude Haiku and Opus agree on
@@ -920,14 +971,16 @@ uv run --extra transformers python -m cb_nlp.classify.assess score        # this
 
 - **The corpus** (329,117 sentences, the same set as `segment_scores`; canonical statements and
   minutes, 202,507): subject domestic 54%, none 23%, global 17%, both 6%; topic activity 25%,
-  inflation 23%, policy 20%, financial 18%, other 7%, labour 7%; direction none 41%, stronger
-  23%, weaker 20%, mixed 10%, unchanged 5%; risk none 88%, downside 5%, upside 4%, unspecified
-  3%, balanced 0.4%. Close to the Claude labels' shares weighted to the corpus.
+  inflation 23%, policy 21%, financial 18%, other 7%, labour 7%; direction none 41%, stronger
+  24%, weaker 20%, mixed 10%, unchanged 5%; risk none 87.3%, downside 5.2%, upside 3.7%,
+  unspecified 3.3%, balanced 0.5%. Close to the run 1 Claude labels' shares weighted to the
+  corpus, and to the earlier models' (risk none 88.2%).
 - **Face validity** (not a test: the decision is in the same documents). Mean
   `direction_score` of domestic sentences in canonical statements and minutes, per meeting:
-  inflation -0.16 at cuts, -0.02 at holds, +0.18 at hikes (124, 674 and 165 meetings); labour
-  -0.25, +0.09, +0.28; activity -0.14, +0.10, +0.07. Mean downside-risk probability 0.052 at
-  cuts and 0.042 at hikes; upside 0.032 and 0.045.
+  inflation -0.15 at cuts, -0.01 at holds, +0.22 at hikes (124, 674 and 165 meetings); labour
+  -0.25, +0.13, +0.32; activity -0.13, +0.10, +0.09. Mean downside-risk probability 0.057 at
+  cuts and 0.047 at hikes; upside 0.035 and 0.049. (Earlier models: inflation -0.16, -0.02,
+  +0.18; labour -0.25, +0.09, +0.28.)
 
 ### `policy_decisions` (1,034 rows, one per meeting) and `policy_rates` (54,162 daily rows)
 

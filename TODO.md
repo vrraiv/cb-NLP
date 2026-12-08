@@ -88,16 +88,19 @@ your input or your work, **[later]** not needed for version 1.
 6. [x] **Labelling prompt and run.** 5,000 sentences labelled by the codebook
    (`data/labels/llm_labels_run1.csv`): Haiku 5.5 on all, Opus 5.5 where Haiku was unsure and
    on a random 500. Haiku and Opus agree on topic 0.94 and direction 0.90. Cost $6.08.
-   Details under `llm_labels_run1.csv` in `docs/data_catalogue.md`.
+   Details under `llm_labels_run1.csv` in `docs/data_catalogue.md`. Run 2 (risk sentences)
+   under `llm_labels_run2.csv`.
 7. [ ] **[blocked: step 2] Agreement check.** Compare the Claude labels with the hand labels
    made blind; this is the accuracy of the training labels. Then audit about 100 Claude labels
    drawn at random from the run.
 8. [x] **Assessment and risk classifier.** RoBERTa-base with five heads (subject, topic,
    direction, risk, risk_to) on the Claude labels; every labelable sentence scored in
-   `data/processed/segment_assess.parquet`. Test macro-F1 against the Claude labels: topic 0.90,
-   subject 0.86, direction 0.80, risk 0.69 (balanced risk 0.29, from about 25 examples).
-   Accuracy against people comes with step 7. Details under `segment_assess` in
-   `docs/data_catalogue.md`.
+   `data/processed/segment_assess.parquet`. A second labelling run of 2,978 sentences with
+   risk words (`llm_labels_run2.csv`, $5.40) took the risk examples from 587 to 2,310 and the
+   balanced ones from 29 to 158. Test macro-F1 against the Claude labels, on the same
+   test sentences as before: topic 0.92, subject 0.86, direction 0.82, risk 0.76 (0.69 before;
+   balanced risk 0.53, from 0.29). Accuracy against people comes with step 7. Details under
+   `segment_assess` in `docs/data_catalogue.md`.
 9. [ ] **[next] Validation, then signals.** `docs/nlp_plan.md`, stages 3 and 4.
    Decided 2026-12-07: a text counts toward the first meeting decided after its release, so
    minutes released after the following meeting (Bank of Japan) count toward the meeting after

@@ -5,19 +5,27 @@
     uv run --extra transformers python -m cb_nlp.classify.assess score       # the corpus
 
 One encoder with five heads: the codebook's ``subject``, ``topic``, ``direction``, ``risk`` and
-``risk_to``, trained on ``data/labels/llm_labels_run1.csv``. The input is what the labelling
-model saw: the bank (and so whose economy is domestic), the sentence before, the sentence, and
-the sentence after.
+``risk_to``, trained on the label files in ``LABELS``. The input is what the labelling model
+saw: the bank (and so whose economy is domestic), the sentence before, the sentence, and the
+sentence after.
+
+Label files. ``llm_labels_run1.csv`` is a sample of all labelable sentences; ``..._run2.csv``
+adds sentences picked for risk words (``llm_label.RISK_TERMS``), because run 1 had too few risk
+examples. Run 2 was picked on the text, not on the label, so it does not change what a label
+means; but it is not a sample of the corpus, so calibration and the headline scores use run 1.
 
 Splits. 70/15/15 by document, within each bank, so that a document's sentences (and the
-neighbours they are read with) never sit on both sides of a split. Three seeds.
+neighbours they are read with) never sit on both sides of a split. Three seeds. The documents
+of an earlier file are split first, exactly as if it were the only file, so adding a file never
+moves a document of an earlier one; a document new in a later file is then split the same way.
 
 What the scores mean. The test labels are Claude's, so the scores measure how well the
 classifier reproduces the Claude labels, not how often it is right; that is measured on the
 hand labels made without seeing a model's answer.
 
 Rare classes. The cross-entropy of each head weights a class by the inverse square root of its
-frequency in the training split, so that ``risk`` (88% ``none``) does not collapse to ``none``.
+frequency in the training split, so that ``risk`` (88% ``none`` in run 1, 42% in run 2) does
+not collapse to ``none``.
 """
 
 from __future__ import annotations
@@ -34,7 +42,7 @@ import pandas as pd
 from cb_nlp.classify import encoder, llm_label, wcb
 from cb_nlp.paths import ROOT
 
-LABELS = ROOT / "data" / "labels" / "llm_labels_run1.csv"
+LABELS = tuple(ROOT / "data" / "labels" / f"llm_labels_run{n}.csv" for n in (1, 2))
 RUNS = ROOT / "models" / "assess"
 TASKS: dict[str, tuple[str, ...]] = dict(llm_label.FIELDS)
 SEEDS = (1, 2, 3)
@@ -57,9 +65,20 @@ def model_text(bank: str, before: str, sentence: str, after: str) -> str:
     return f"{name} (domestic: {economy}). Before: {before} || Sentence: {clean(sentence)} || After: {after}"
 
 
-def load(labels: Path = LABELS, segments: pd.DataFrame | None = None) -> pd.DataFrame:
-    """The labelled sentences with their context, ``text`` (model input) and ``y_<task>``."""
-    rows = pd.read_csv(labels, dtype=str, keep_default_na=False)
+def load(
+    labels: Path | tuple[Path, ...] = LABELS, segments: pd.DataFrame | None = None
+) -> pd.DataFrame:
+    """The labelled sentences of the label files, in order, with their context, ``text`` (model
+    input), ``y_<task>`` and ``run`` (1 for the first file, 2 for the second, ...)."""
+    files = (labels,) if isinstance(labels, Path) else tuple(labels)
+    rows = pd.concat(
+        [pd.read_csv(f, dtype=str, keep_default_na=False).assign(run=i) for i, f in
+         enumerate(files, start=1)],
+        ignore_index=True,
+    )  # fmt: skip
+    twice = rows["segment_id"].duplicated()
+    if twice.any():
+        raise ValueError(f"{int(twice.sum())} sentences are in more than one label file")
     rows["doc_id"] = rows["segment_id"].str.rsplit("_", n=2).str[0]
     if segments is None:
         from cb_nlp.normalize import translate
@@ -87,21 +106,22 @@ def load(labels: Path = LABELS, segments: pd.DataFrame | None = None) -> pd.Data
 
 
 def split(rows: pd.DataFrame, seed: int) -> dict[str, pd.DataFrame]:
-    """70/15/15 by document within each bank."""
+    """70/15/15 by document within each bank; the documents of run 1 first (see the module)."""
     rng = np.random.default_rng(seed)
-    part = {}
-    for _bank, docs in rows.groupby("bank")["doc_id"]:
-        ids = np.array(
-            docs.unique(), dtype=object
-        )  # a numpy copy: shuffling an Arrow array is not safe
-        rng.shuffle(ids)
-        n = len(ids)
-        cut1, cut2 = round(0.70 * n), round(0.85 * n)
-        part.update(
-            {d: "train" for d in ids[:cut1]}
-            | {d: "val" for d in ids[cut1:cut2]}
-            | {d: "test" for d in ids[cut2:]}
-        )
+    runs = rows["run"] if "run" in rows else pd.Series(1, index=rows.index)
+    part: dict[str, str] = {}
+    for _run, group in rows.groupby(runs, sort=True):
+        for _bank, docs in group.groupby("bank")["doc_id"]:
+            # a numpy copy: shuffling an Arrow array is not safe
+            ids = np.array([d for d in docs.unique() if d not in part], dtype=object)
+            rng.shuffle(ids)
+            n = len(ids)
+            cut1, cut2 = round(0.70 * n), round(0.85 * n)
+            part.update(
+                {d: "train" for d in ids[:cut1]}
+                | {d: "val" for d in ids[cut1:cut2]}
+                | {d: "test" for d in ids[cut2:]}
+            )
     names = rows["doc_id"].map(part)
     return {name: rows[names == name].reset_index(drop=True) for name in ("train", "val", "test")}
 
@@ -161,15 +181,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--baseline", action="store_true", help="only the baselines (no GPU)")
     parser.add_argument("--no-save", action="store_true")
     parser.add_argument("--out", type=Path, default=RUNS)
+    parser.add_argument("--labels", type=Path, nargs="+", default=list(LABELS))
     args = parser.parse_args(argv)
 
-    rows = load()
+    rows = load(tuple(args.labels))
     parts = split(rows, args.seed)
     print(
         {k: len(v) for k, v in parts.items()},
         "sentences;",
         {k: v["doc_id"].nunique() for k, v in parts.items()},
-        "documents",
+        "documents;",
+        {k: v["run"].value_counts().sort_index().to_dict() for k, v in parts.items()},
+        "by label file",
     )
     if args.baseline:
         table = baselines(parts)
@@ -200,24 +223,35 @@ def main(argv: list[str] | None = None) -> int:
         for n in ("val", "test")
     }
     test = parts["test"]
-    found = wcb.scores(
-        test, {t: v.argmax(axis=1).tolist() for t, v in logits["test"].items()}, TASKS
-    )
+    argmax = {t: v.argmax(axis=1) for t, v in logits["test"].items()}
+    found = wcb.scores(test, {t: v.tolist() for t, v in argmax.items()}, TASKS)
+    by_run = {
+        f"run{r}": wcb.scores(
+            test[test["run"] == r], {t: v[test["run"] == r].tolist() for t, v in argmax.items()},
+            TASKS,
+        )
+        for r in sorted(test["run"].unique())
+    }  # fmt: skip
+    # Temperature and calibration on run 1 only: run 2 is not a sample of the corpus.
+    val1, test1 = (parts["val"]["run"] == 1).to_numpy(), (test["run"] == 1).to_numpy()
     temperature, ece_raw, ece_cal = {}, {}, {}
     for task in TASKS:
-        t = encoder.fit_temperature(logits["val"][task], parts["val"][f"y_{task}"].to_numpy())
-        y = test[f"y_{task}"].to_numpy()
+        t = encoder.fit_temperature(
+            logits["val"][task][val1], parts["val"][f"y_{task}"].to_numpy()[val1]
+        )
+        y = test[f"y_{task}"].to_numpy()[test1]
         temperature[task] = round(t, 3)
-        ece_raw[task] = round(encoder.ece(encoder.softmax(logits["test"][task]), y), 4)
-        ece_cal[task] = round(encoder.ece(encoder.softmax(logits["test"][task], t), y), 4)
-    pred = test[["segment_id", "bank", "doc_role", *TASKS]].copy()
+        ece_raw[task] = round(encoder.ece(encoder.softmax(logits["test"][task][test1]), y), 4)
+        ece_cal[task] = round(encoder.ece(encoder.softmax(logits["test"][task][test1], t), y), 4)
+    pred = test[["segment_id", "run", "bank", "doc_role", *TASKS]].copy()
     for task, classes in TASKS.items():
         probs = encoder.softmax(logits["test"][task], temperature[task])
         pred[f"pred_{task}"] = [classes[i] for i in probs.argmax(axis=1)]
         pred[f"p_{task}"] = probs.max(axis=1)
     metrics = {"model": args.model, "seed": args.seed, "epochs": args.epochs, "lr": args.lr, "max_tokens": max_tokens,
-               "n": {k: len(v) for k, v in parts.items()}, **fitted, "test": found,
-               "temperature": temperature, "ece_test_raw": ece_raw, "ece_test_calibrated": ece_cal}  # fmt: skip
+               "labels": [p.name for p in args.labels], "n": {k: len(v) for k, v in parts.items()},
+               **fitted, "test": found, "test_by_run": by_run, "temperature": temperature,
+               "ece_test_raw": ece_raw, "ece_test_calibrated": ece_cal}  # fmt: skip
     run = args.out / f"{args.model.split('/')[-1]}__seed{args.seed}"
     run.mkdir(parents=True, exist_ok=True)
     (run / "metrics.json").write_text(json.dumps(metrics, indent=1), encoding="utf-8")
@@ -226,6 +260,8 @@ def main(argv: list[str] | None = None) -> int:
         torch.save({"state": model.state_dict(), "model": args.model, "max_tokens": max_tokens, "tasks": TASKS,
                     "temperature": temperature}, run / "model.pt")  # fmt: skip
     print("test macro-F1:", {t: round(found[t], 3) for t in TASKS})
+    for name, scores in by_run.items():
+        print(f"  {name}:", {t: round(scores[t], 3) for t in TASKS if t in scores})
     print("per class:", {k: round(v, 3) for k, v in found.items() if "/" in k})
     print(
         "calibration:", {"temperature": temperature, "ece_raw": ece_raw, "ece_calibrated": ece_cal}
@@ -305,17 +341,19 @@ def score_main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--model", default="FacebookAI/roberta-base")
     parser.add_argument("--limit", type=int)
+    parser.add_argument("--runs", type=Path, default=RUNS, help="folder of the trained models")
+    parser.add_argument("--out", type=Path, default=SCORES)
     args = parser.parse_args(argv)
     from cb_nlp.normalize import translate
 
-    dirs = [RUNS / f"{args.model.split('/')[-1]}__seed{s}" for s in SEEDS]
+    dirs = [args.runs / f"{args.model.split('/')[-1]}__seed{s}" for s in SEEDS]
     rows = corpus_rows(pd.read_parquet(translate.SEGMENTS))
     if args.limit:
         rows = rows.head(args.limit)
     print(f"{len(rows):,} sentences; {len(dirs)} models")
     out = score_corpus(dirs, rows)
-    out.to_parquet(SCORES, index=False)
-    print(f"wrote {len(out):,} rows to {SCORES}")
+    out.to_parquet(args.out, index=False)
+    print(f"wrote {len(out):,} rows to {args.out}")
     for task in TASKS:
         print(task, out[task].value_counts(normalize=True).round(3).to_dict())
     return 0
