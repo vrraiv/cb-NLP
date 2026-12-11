@@ -1259,6 +1259,49 @@ days).
 - **Short texts.** Leaving out the 35 statements of fewer than 5 sentences raises the primary
   gain a little (+0.035) and leaves the cross-bank gain with an interval that includes zero.
 
+### `data/forecasts/forecasts.csv` (prospective forecasts, in git)
+
+Probabilities of cut, hold and hike at meetings not yet decided, logged before the decision and
+scored after it (`src/cb_nlp/signals/forecast.py`). This is the out-of-sample test that cannot
+be fitted by accident: the record is committed before the announcement.
+
+```bash
+uv run python -m cb_nlp.signals.forecast predict ecb:2026-12-17 boe:2026-12-17 boj:2026-12-18
+uv run python -m cb_nlp.signals.forecast score
+```
+
+**Models.** The ordered logit of `validation_outcome.json` below, fitted on every decided
+meeting with all inputs known (the same rows for the three models):
+
+| `model` | $x_t$ beyond the last decision | Status |
+|---|---|---|
+| `last_decision` | none | the validation's baseline |
+| `primary` | `z_dec_stance` | primary test, fixed in advance: +0.029 a meeting out of sample |
+| `post_hoc` | `others_action`, `z_dec_stance` | best fit (-0.598), chosen after seeing the results |
+
+An upcoming meeting's inputs are built as a past one's: the statement counted is the bank's
+latest released before the announcement, standardised on its earlier statements, and
+`others_action` takes only decisions already announced (a bank deciding the day before is in
+by its previous decision, not its upcoming one). `predict` prints how current the corpus and
+the decisions are and warns when the bank's last known decision is more than 100 days old or
+the statement used predates it: refresh ingestion, `policy_decisions`, the scores and
+`meeting_signals` first.
+
+**Columns.** `made_at` (UTC), `bank`, `meeting_id`, `announcement_date`, `model`, `p_cut`,
+`p_hold`, `p_hike`, the inputs (`prev_action`, `z_dec_stance`, `dec_stance`,
+`dec_release_date`, `others_action`), `n_train`, `converged`, `corpus_through`,
+`decisions_through`. A model whose input is missing has empty probabilities.
+
+**Market pricing.** Add rows by hand with `made_at`, `bank`, `announcement_date`,
+`model = market` and the three probabilities (summing to 1; `p_cut` is any cut). `score`
+scores them like the models.
+
+**Scoring.** Per meeting and model, the latest row made before the day of the announcement
+(one made on the day does not count), against `policy_decisions`; the mean log score is
+reported on the meetings every model scored. Expect the models to differ by a few hundredths
+a meeting (that is the size of the validated gain), so a verdict needs many meetings; one week
+shows only whether the pipeline runs and how far the models are from the market.
+
 ### `policy_decisions` (1,034 rows, one per meeting) and `policy_rates` (54,162 daily rows)
 
 The outcome of each meeting: `rate_before`, `rate_after`, `change_bp`, `action` (cut / hold /
