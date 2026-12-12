@@ -32,7 +32,9 @@ def _world(n=40, seed=0):
             action = rng.choice(["cut", "hold", "hike"], p=np.array([1, 2, 1]) / 4
                                 if abs(lean) < 0.5 else ([0.1, 0.3, 0.6] if lean > 0
                                                          else [0.6, 0.3, 0.1]))  # fmt: skip
-            decisions.append({"meeting_id": mid, "bank": bank, "action": action})
+            # as in policy_decisions, which carries its own announcement_date
+            decisions.append({"meeting_id": mid, "bank": bank, "announcement_date": day,
+                              "action": action})  # fmt: skip
             for role, variant in ROLES:
                 row = {"bank": bank, "meeting_id": mid, "doc_role": role, "variant": variant,
                        "doc_id": f"{mid}_{role}", "release_date": day}  # fmt: skip
@@ -102,6 +104,17 @@ def test_predict_uses_the_last_statement_and_only_known_decisions(few_others):
     moves = [validate.ACTIONS[o] - 1.0 for o in others]
     assert np.isclose(a["others_action"], np.mean(moves))
     assert last_b < up_b
+
+
+def test_currency_warns_about_stale_inputs(few_others):
+    signals, decisions, meetings = _world()
+    last_a = meetings[meetings["bank"] == "a"]["announcement_date"].max()
+    soon, late = last_a + pd.Timedelta(days=45), last_a + pd.Timedelta(days=200)
+    table = forecast.predict(signals, decisions, meetings, [("a", soon)])
+    assert forecast.currency(signals, decisions, meetings, table) == []
+    table = forecast.predict(signals, decisions, meetings, [("a", late)])
+    (warning,) = forecast.currency(signals, decisions, meetings, table)
+    assert f"last known decision is of {last_a:%Y-%m-%d}" in warning
 
 
 def test_predict_does_not_change_the_validation_rows(few_others):

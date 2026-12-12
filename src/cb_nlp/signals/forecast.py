@@ -155,7 +155,9 @@ def currency(
 ) -> list[str]:
     """Warnings about inputs that look out of date for the upcoming meetings."""
     out = []
-    dated = decisions.merge(meetings[["meeting_id", "announcement_date"]], on="meeting_id")
+    dated = decisions[["meeting_id", "bank", "action"]].merge(
+        meetings[["meeting_id", "announcement_date"]], on="meeting_id"
+    )  # policy_decisions carries its own announcement_date: keep one
     dated = dated[dated["action"].notna()]
     dated["announcement_date"] = pd.to_datetime(dated["announcement_date"])
     for _, r in table.drop_duplicates("meeting_id").iterrows():
