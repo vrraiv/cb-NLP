@@ -30,8 +30,9 @@ ECONOMY_OF_BANK = {
     "rbi": "in",
     "boe": "gb",
 }
-# Banks whose economy this stage ingests (meeting_macro covers these only, own economy only).
-MEETING_MACRO_BANKS = ("fed", "ecb", "boc")
+# Banks whose economy has series (meeting_macro covers these only, own economy only). The RBI is
+# out: the OECD revisions database has no Indian unemployment and no GDP editions after 2015.
+MEETING_MACRO_BANKS = ("fed", "ecb", "boc", "boj", "rba", "boe", "snb", "norges", "banxico", "bok")
 
 # --- switches ------------------------------------------------------------------------------
 YOY_FROM_NSA_WHEN_AVAILABLE = True  # y/y of an SA index is left null if an NSA twin exists
@@ -72,6 +73,7 @@ class SeriesSpec:
     vintage_support: str = "snapshots"  # alfred | rtd | oecd_editions | snapshots
     twin: str | None = None  # series_id of the same measure with the other adjustment
     notes: str | None = None
+    frequency: str = "M"  # M | Q (a quarter's period_start is its first month)
 
     @property
     def economy(self) -> str:
@@ -79,6 +81,8 @@ class SeriesSpec:
 
     @property
     def obs_time_tz(self) -> tuple[str, str]:
+        if self.source in ("oecd", "bis") and self.raw_key:
+            return (None, None)  # multi-economy files with no release time
         return {"us": ("08:30", TZ_US), "ca": ("08:30", TZ_CA), "ea": ("11:00", TZ_EA)}[
             self.economy
         ]
@@ -93,6 +97,8 @@ class SeriesSpec:
             return "https://data.ecb.europa.eu/data/datasets/RTD"
         if self.source == "oecd":
             return f"{URL_OECD}/{self.source_code}"
+        if self.source == "bis":
+            return f"https://stats.bis.org/api/v1/data/{self.source_dataset}/{self.source_code}"
         return URL_EUROSTAT.format(ds=self.source_dataset)
 
 
@@ -540,7 +546,104 @@ def _vintage_variants() -> list[SeriesSpec]:
     ]
 
 
-SERIES: tuple[SeriesSpec, ...] = tuple(_us() + _ca() + _ea() + _vintage_variants())
+# OECD revisions database (one file per economy, ``oecd.fetch_stes``): unemployment and real GDP
+# as known at each monthly edition, for the macro baseline of the decision models. Frequency as
+# served (Switzerland's unemployment is quarterly). CPI is not taken from these files (fetched,
+# unused): the OECD stopped updating it for Japan (2021-06), Mexico (2024-07), the euro area,
+# Switzerland and Norway (2025-12), in its prices dataflow too; CPI comes from the BIS below.
+STES_UNEMP_FREQ = {"ch": "Q"}
+_EDITION_NOTE = (
+    "known_from = first day of the month after the edition month (approximate); base_period "
+    "holds a level-regime label (first edition of the regime), not a year."
+)
+
+
+def _oecd_stes() -> list[SeriesSpec]:
+    from cb_nlp.ingest.macro import oecd  # the fetch inventory lives with the fetcher
+
+    out = []
+    for econ, area in oecd.STES_AREAS.items():
+        common = {
+            "source": "oecd",
+            "source_dataset": "DSD_STES_REVISIONS@DF_STES_REVISIONS",
+            "source_code": oecd.stes_key(area),
+            "raw_name": oecd.stes_name(econ),
+            "vintage_support": "oecd_editions",
+            "notes": _EDITION_NOTE,
+        }
+        where = f"{area} (EA19 in editions to 2023-03, EA20 from 2023-04)" if econ == "ea" else area
+        freq = STES_UNEMP_FREQ.get(econ, "M")
+        out.append(
+            SeriesSpec(
+                series_id=f"{econ}.unemp.rate.stes",
+                concept="unemp.rate",
+                variant="stes",
+                title=f"Unemployment rate, {where}, OECD revisions database editions",
+                definition="Unemployed persons as a percentage of the labour force, as stored "
+                "in monthly OECD editions",
+                measure="rate_pct",
+                unit="% of labour force",
+                base_period=None,
+                seas_adj="unspec",
+                raw_key=f"{freq}.UNEMP.PT_LF",
+                frequency=freq,
+                **common,
+            )
+        )
+        out.append(
+            SeriesSpec(
+                series_id=f"{econ}.gdp.real.stes",
+                concept="gdp.real",
+                variant="stes",
+                title=f"Gross domestic product, volume, {where}, OECD revisions database editions",
+                definition="Real GDP in national currency (volume), as stored in monthly OECD "
+                "editions",
+                measure="volume",
+                unit="national currency, volume (level regime varies by edition)",
+                base_period=None,
+                seas_adj="unspec",
+                raw_key="Q.B1GQ_Q.XDC",
+                frequency="Q",
+                **common,
+            )
+        )
+    return out
+
+
+def _bis_cpi() -> list[SeriesSpec]:
+    """Headline CPI y/y for the same ten economies (``bis_cpi``): latest values, lag rule."""
+    from cb_nlp.ingest.macro import bis_cpi
+
+    return [
+        SeriesSpec(
+            series_id=f"{econ}.cpi.headline.bis",
+            concept="cpi.headline",
+            variant="bis",
+            title=f"Consumer prices, year-on-year change, {area} (BIS long CPI series)",
+            definition="Headline CPI (HICP for the euro area), % change over 12 months, as "
+            "compiled by the BIS from national sources",
+            measure="rate_yoy_pct",
+            unit="% y/y",
+            base_period=None,
+            seas_adj="nsa",
+            source="bis",
+            source_dataset=bis_cpi.DATASET,
+            source_code=bis_cpi.key(),
+            raw_name=bis_cpi.NAME,
+            raw_key=area,
+            release_lag_days=bis_cpi.RELEASE_LAG_DAYS,
+            frequency="Q" if econ in bis_cpi.QUARTERLY else "M",
+            notes=f"No vintages: known_from = period end + {bis_cpi.RELEASE_LAG_DAYS} days "
+            "(approximate, on the late side)."
+            + (" Quarterly: the BIS repeats each quarter over its months." if econ == "au" else ""),
+        )
+        for econ, area in bis_cpi.AREAS.items()
+    ]
+
+
+SERIES: tuple[SeriesSpec, ...] = tuple(
+    _us() + _ca() + _ea() + _vintage_variants() + _oecd_stes() + _bis_cpi()
+)
 BY_ID = {s.series_id: s for s in SERIES}
 
 

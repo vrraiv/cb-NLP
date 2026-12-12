@@ -1,11 +1,14 @@
-"""``python -m cb_nlp.ingest.macro [fred|statcan|eurostat ...]``: fetch raw macro data."""
+"""``python -m cb_nlp.ingest.macro [fred|statcan|eurostat|oecd|bis_cpi ...]``: fetch raw macro data.
+
+With no argument, fred, statcan and eurostat; ``oecd`` (10 downloads of the OECD API's 60 an
+hour, about 10 minutes at its pace) and ``bis_cpi`` (one request) only when named."""
 
 from __future__ import annotations
 
 import logging
 import sys
 
-from cb_nlp.ingest.macro import eurostat, fred, statcan
+from cb_nlp.ingest.macro import bis_cpi, eurostat, fred, oecd, statcan
 from cb_nlp.ingest.macro.store import MacroStore
 
 
@@ -22,6 +25,10 @@ def main(argv: list[str]) -> int:
         statcan.fetch_all(store)
     if "eurostat" in which:
         eurostat.fetch_all(store)
+    if "oecd" in which:  # only when named: 10 of the API's 60 downloads an hour
+        oecd.fetch_stes(store)
+    if "bis_cpi" in which:
+        bis_cpi.fetch(store)
     print(f"failures: {len(store.failures)}")
     for f in store.failures:
         print("  ", f["source"], f["kind"], f["name"], f["error"])

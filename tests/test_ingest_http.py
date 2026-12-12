@@ -154,6 +154,55 @@ def test_robots_served_as_html_is_still_parsed_with_longest_match():
     assert "robots" in c.get("http://k/fileSrc/eng/x.pdf").error
 
 
+@pytest.fixture
+def sleeps(monkeypatch):
+    out = []
+    monkeypatch.setattr(h.time, "sleep", out.append)
+    return out
+
+
+QUOTA = {"q": h.HostPolicy(min_interval=60.0, wait_after_429=3600.0)}
+
+
+def test_quota_host_retries_a_429_once_after_an_hour(sleeps):
+    c = client(
+        {"http://q/robots.txt": FakeResp(404, b"<html>"),
+         "http://q/x": [FakeResp(429), FakeResp(200, b"done")]},
+        host_policies=QUOTA,
+    )  # fmt: skip
+    assert c.get("http://q/x").content == b"done"
+    assert 3600.0 in sleeps
+    c = client(
+        {"http://q/robots.txt": FakeResp(404, b"<html>"), "http://q/x": FakeResp(429)},
+        host_policies=QUOTA,
+    )
+    r = c.get("http://q/x")
+    assert r.blocked and r.status == 429
+    assert c.session.calls.count("http://q/x") == 2  # the first try and one retry, no more
+    assert sleeps.count(3600.0) == 2  # one wait in each of the two clients
+
+
+def test_quota_host_is_paced_by_its_interval(sleeps, monkeypatch):
+    clock = iter(range(0, 1000, 1))  # one second passes between readings
+    monkeypatch.setattr(h.time, "monotonic", lambda: float(next(clock)))
+    c = client({"http://q/robots.txt": FakeResp(404, b"<html>"), "*": FakeResp(200)},
+               host_policies=QUOTA)  # fmt: skip
+    c.get("http://q/x")
+    c.get("http://q/y")
+    assert sleeps and min(sleeps) > 50  # each request waits out most of the minute
+
+
+def test_long_retry_after_is_not_waited_out_inline(sleeps):
+    long = FakeResp(429, b"", {"retry-after": "3600"})
+    c = client({"http://a/robots.txt": FakeResp(404, b"<html>"), "http://a/x": long})
+    r = c.get("http://a/x")
+    assert r.blocked and r.status == 429 and c.session.calls.count("http://a/x") == 1
+    assert sleeps == []
+    short = [FakeResp(429, b"", {"retry-after": "2"}), FakeResp(200, b"done")]
+    c = client({"http://a/robots.txt": FakeResp(404, b"<html>"), "http://a/x": short})
+    assert c.get("http://a/x").ok and 2.0 in sleeps
+
+
 @pytest.mark.parametrize(
     "resp, allowed",
     [

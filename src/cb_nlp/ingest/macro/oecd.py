@@ -43,8 +43,82 @@ class OecdRow:
     regime: str
 
 
-def url(key: str) -> str:
-    return f"{BASE}/{DATAFLOW}/{key}?format=csvfile"
+def url(key: str, start: str | None = None) -> str:
+    return f"{BASE}/{DATAFLOW}/{key}?format=csvfile" + (f"&startPeriod={start}" if start else "")
+
+
+# One request per economy for the macro baseline: consumer prices (index), unemployment (% of
+# the labour force) and real GDP (national currency, volume), every edition, reference periods
+# from STES_START (history enough for 12-month changes over the 2015-2026 sample). Frequency and
+# activity are left open; ``stes_series`` picks one series per measure. The euro area is EA19 in
+# editions 2015-02 to 2023-03 and EA20 from 2023-04 (never both in one edition): one file.
+STES_START = "2005"
+STES_MEASURES = {"CP": "IX", "UNEMP": "PT_LF", "B1GQ_Q": "XDC"}
+STES_AREAS = {
+    "us": "USA", "ea": "EA19+EA20", "jp": "JPN", "au": "AUS", "ca": "CAN", "gb": "GBR",
+    "ch": "CHE", "no": "NOR", "mx": "MEX", "kr": "KOR",
+}  # fmt: skip
+
+
+def stes_key(area: str) -> str:
+    return f"{area}..{'+'.join(STES_MEASURES)}.{'+'.join(dict.fromkeys(STES_MEASURES.values()))}.."
+
+
+def stes_name(economy: str) -> str:
+    return f"STES_{economy}"
+
+
+def inspect_stes(key: str):
+    """Summary per (area, freq, measure, unit, activity) found; an error if a measure is missing."""
+
+    def _inspect(content: bytes) -> Inspection:
+        try:
+            rows = list(csv.DictReader(io.StringIO(content.decode("utf-8-sig"))))
+        except (UnicodeDecodeError, csv.Error) as e:
+            return Inspection(error=f"{key}: malformed OECD csv ({type(e).__name__}: {e})")
+        if not rows or not _NEED <= set(rows[0]):
+            return Inspection(error=f"{key}: no observations or unexpected OECD columns")
+        groups: dict[str, dict] = {}
+        for r in rows:
+            if r["OBS_VALUE"] == "":
+                continue
+            g = groups.setdefault(
+                ".".join(
+                    r.get(c, "")
+                    for c in ("REF_AREA", "FREQ", "MEASURE", "UNIT_MEASURE", "ACTIVITY")
+                ),
+                {"editions": set(), "first": r["TIME_PERIOD"], "last": r["TIME_PERIOD"]},
+            )
+            g["editions"].add(r["EDITION"])
+            g["first"], g["last"] = (
+                min(g["first"], r["TIME_PERIOD"]),
+                max(g["last"], r["TIME_PERIOD"]),
+            )
+        missing = set(STES_MEASURES) - {k.split(".")[2] for k in groups}
+        summary = {
+            k: {"first": g["first"], "last": g["last"], "editions": len(g["editions"]),
+                "first_edition": min(g["editions"]), "last_edition": max(g["editions"])}
+            for k, g in sorted(groups.items())
+        }  # fmt: skip
+        if missing:
+            return Inspection(summary={key: summary}, error=f"{key}: no {sorted(missing)}")
+        return Inspection(summary={key: summary})
+
+    return _inspect
+
+
+def fetch_stes(store: MacroStore, economies: tuple[str, ...] | None = None) -> None:
+    for econ in economies or tuple(STES_AREAS):
+        key = stes_key(STES_AREAS[econ])
+        store.fetch(
+            source=SOURCE,
+            kind="vintages",
+            name=stes_name(econ),
+            ext="csv",
+            url=url(key, STES_START),
+            series=[key],
+            inspect=inspect_stes(key),
+        )
 
 
 def edition_known_from(edition: str) -> date:
@@ -52,20 +126,38 @@ def edition_known_from(edition: str) -> date:
     return date(y + (m == 12), 1 if m == 12 else m + 1, 1)
 
 
-def _editions(content: bytes) -> dict[str, dict[date, float]]:
+def period_start(text: str) -> date:
+    """First day of a ``YYYY-MM`` month or a ``YYYY-Qn`` quarter."""
+    if "-Q" in text:
+        year, q = text.split("-Q")
+        return date(int(year), 3 * int(q) - 2, 1)
+    return date.fromisoformat(text + "-01")
+
+
+def _editions(content: bytes, select: str | None = None) -> dict[str, dict[date, float]]:
+    """Values by edition and period. ``select`` (``FREQ.MEASURE.UNIT_MEASURE``) keeps one series
+    of a file holding several; an edition holding two reference areas (a bad splice) raises."""
+    want = select.split(".") if select else None
     out: dict[str, dict[date, float]] = {}
+    areas: dict[str, str] = {}
     for r in csv.DictReader(io.StringIO(content.decode("utf-8-sig"))):
         if r["OBS_VALUE"] == "":
             continue
-        out.setdefault(r["EDITION"], {})[date.fromisoformat(r["TIME_PERIOD"] + "-01")] = float(
-            r["OBS_VALUE"]
-        )
+        if want and [r.get("FREQ"), r.get("MEASURE"), r.get("UNIT_MEASURE")] != want:
+            continue
+        ed = r["EDITION"]
+        if areas.setdefault(ed, r["REF_AREA"]) != r["REF_AREA"]:
+            raise ValueError(f"edition {ed} holds {areas[ed]} and {r['REF_AREA']}")
+        p = period_start(r["TIME_PERIOD"])
+        if p in out.get(ed, {}):
+            raise ValueError(f"edition {ed}, {r['TIME_PERIOD']}: two values for {select}")
+        out.setdefault(ed, {})[p] = float(r["OBS_VALUE"])
     return out
 
 
-def parse_oecd(content: bytes) -> list[OecdRow]:
+def parse_oecd(content: bytes, select: str | None = None) -> list[OecdRow]:
     """Change rows over editions, with a level-regime label per edition."""
-    eds = _editions(content)
+    eds = _editions(content, select)
     rows: list[OecdRow] = []
     prev: dict[date, float] = {}
     regime = ""

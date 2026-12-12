@@ -12,8 +12,13 @@ import pytest
 
 from cb_nlp.ingest.macro import build as b
 from cb_nlp.ingest.macro import fred, oecd, rtd
-from cb_nlp.ingest.macro.catalogue import BY_ID, ROLES, SERIES, Role
-from cb_nlp.ingest.macro.meeting_macro import asof_slice, build_meeting_macro, compute_rates
+from cb_nlp.ingest.macro.catalogue import BY_ID, ECONOMY_OF_BANK, ROLES, SERIES, Role
+from cb_nlp.ingest.macro.meeting_macro import (
+    asof_slice,
+    build_meeting_macro,
+    change_pp,
+    compute_rates,
+)
 
 D = date
 
@@ -32,7 +37,8 @@ def test_normalise_source_updated_three_formats():
 def test_catalogue_ids_roles_and_naming():
     ids = [s.series_id for s in SERIES]
     assert len(ids) == len(set(ids))
-    assert all(i == i.lower() and i.split(".")[0] in {"us", "ca", "ea"} for i in ids)
+    economies = set(ECONOMY_OF_BANK.values())
+    assert all(i == i.lower() and i.split(".")[0] in economies for i in ids)
     assert all(i.startswith(f"{s.economy}.{s.concept}") for i, s in zip(ids, SERIES, strict=True))
     assert {r.series_id for r in ROLES} <= set(ids)
     b.check_role_conflicts(b.build_roles())
@@ -372,3 +378,106 @@ def test_finish_keeps_changes_and_marks_latest():
         [r(1.0, D(2020, 3, 1)), r(1.0, D(2020, 4, 1)), r(2.0, D(2020, 5, 1)), r(2.0, D(2020, 5, 1))]
     )
     assert [(x["value"], x["is_latest"]) for x in out] == [(1.0, False), (2.0, True)]
+
+
+def _stes_csv(rows):
+    head = "STRUCTURE,REF_AREA,FREQ,MEASURE,UNIT_MEASURE,ACTIVITY,EDITION,TIME_PERIOD,OBS_VALUE\n"
+    body = "".join(f"X,{a},{f},{m},{u},_T,{e},{p},{v}\n" for a, f, m, u, e, p, v in rows)
+    return (head + body).encode()
+
+
+def test_oecd_quarters_and_one_series_of_a_multi_series_file():
+    assert oecd.period_start("2026-Q3") == date(2026, 7, 1)
+    assert oecd.period_start("2026-10") == date(2026, 10, 1)
+    raw = _stes_csv([
+        ("EA19", "M", "UNEMP", "PT_LF", "202302", "2022-12", "6.6"),
+        ("EA19", "Q", "B1GQ_Q", "XDC", "202302", "2022-Q4", "100"),
+        ("EA20", "M", "UNEMP", "PT_LF", "202304", "2022-12", "6.7"),  # the splice: EA20 later
+        ("EA20", "M", "UNEMP", "PT_LF", "202304", "2023-02", "6.6"),
+    ])  # fmt: skip
+    rows = oecd.parse_oecd(raw, "M.UNEMP.PT_LF")
+    assert [(r.period, r.value, r.edition) for r in rows] == [
+        (date(2022, 12, 1), 6.6, "202302"),
+        (date(2022, 12, 1), 6.7, "202304"),
+        (date(2023, 2, 1), 6.6, "202304"),
+    ]
+    assert rows[0].known_from == date(2023, 3, 1)
+    gdp = oecd.parse_oecd(raw, "Q.B1GQ_Q.XDC")
+    assert [(r.period, r.value) for r in gdp] == [(date(2022, 10, 1), 100.0)]
+
+
+def test_oecd_edition_with_two_areas_is_refused():
+    raw = _stes_csv([
+        ("EA19", "M", "UNEMP", "PT_LF", "202304", "2023-02", "6.6"),
+        ("EA20", "M", "UNEMP", "PT_LF", "202304", "2023-02", "6.6"),
+    ])  # fmt: skip
+    with pytest.raises(ValueError, match="holds EA19 and EA20"):
+        oecd.parse_oecd(raw, "M.UNEMP.PT_LF")
+
+
+def test_change_in_points_over_six_months_works_for_months_and_quarters():
+    def sl(values):
+        return pd.DataFrame({"period_start": list(values), "value": list(values.values())})
+
+    monthly = sl({date(2026, m, 1): 4.0 + 0.1 * m for m in range(1, 11)})
+    chg, interpolated = change_pp(monthly, date(2026, 10, 1), 5.0)
+    assert chg == pytest.approx(0.6) and not interpolated
+    quarterly = sl({date(2025, 10, 1): 2.0, date(2026, 1, 1): 2.2, date(2026, 4, 1): 2.5})
+    assert change_pp(quarterly, date(2026, 4, 1), 2.5, monthly=False)[0] == pytest.approx(0.5)
+    assert change_pp(monthly, date(2026, 3, 1), 4.3) == (None, False)  # nothing 6 months back
+
+
+def test_a_single_missing_month_is_interpolated_and_flagged():
+    # US unemployment for October 2025 was never published: the mean of September and November.
+    values = {date(2025, 9, 1): 4.4, date(2025, 11, 1): 4.6, date(2026, 4, 1): 4.3}
+    snap = pd.DataFrame({"period_start": list(values), "value": list(values.values())})
+    chg, interpolated = change_pp(snap, date(2026, 4, 1), 4.3)
+    assert interpolated and chg == pytest.approx(4.3 - 4.5)
+    del values[date(2025, 11, 1)]  # two months missing: no guess
+    snap = pd.DataFrame({"period_start": list(values), "value": list(values.values())})
+    assert change_pp(snap, date(2026, 4, 1), 4.3) == (None, False)
+    quarterly = pd.DataFrame({"period_start": [date(2025, 7, 1), date(2026, 4, 1)],
+                              "value": [2.0, 2.5]})  # fmt: skip
+    assert change_pp(quarterly, date(2026, 4, 1), 2.5, monthly=False) == (None, False)
+
+
+def test_growth_inside_one_edition_ignores_regime_labels():
+    # The year-earlier quarter was not revised by the benchmark revision: same value in the new
+    # edition, old label. Its growth is the one consistent with the revision.
+    snap = pd.DataFrame(
+        {"period_start": [date(2016, 7, 1), date(2017, 7, 1)], "value": [100.0, 102.0],
+         "base_period": ["oecd_regime_201706", "oecd_regime_201709"]}
+    )  # fmt: skip
+    args = ("volume", "unspec", False, snap, date(2017, 7, 1), 102.0, "oecd_regime_201709")
+    assert compute_rates(*args) == (None, None, "yoy_base_mismatch")
+    yoy, _, flag = compute_rates(*args, one_edition=True)
+    assert yoy == pytest.approx(2.0) and flag is None
+
+
+def _bis_csv(rows):
+    head = "FREQ,REF_AREA,UNIT_MEASURE,TIME_PERIOD,OBS_VALUE\n"
+    return (head + "".join(f"M,{a},771,{p},{v}\n" for a, p, v in rows)).encode()
+
+
+def test_bis_cpi_monthly_and_quarterly_australia():
+    from cb_nlp.ingest.macro import bis_cpi
+
+    raw = _bis_csv([("US", "2025-09", "3.0"), ("US", "2025-10", "NaN"), ("US", "2025-11", "2.7"),
+                    ("AU", "2026-04", "3.9"), ("AU", "2026-05", "3.9"), ("AU", "2026-06", "3.9"),
+                    ("AU", "2026-07", "3.8"), ("AU", "2026-08", "3.8")])  # fmt: skip
+    assert bis_cpi.parse(raw, "US") == [(date(2025, 9, 1), 3.0), (date(2025, 11, 1), 2.7)]
+    assert bis_cpi.parse(raw, "AU", quarterly=True) == [
+        (date(2026, 4, 1), 3.9),
+        (date(2026, 7, 1), 3.8),
+    ]
+    bad = _bis_csv([("AU", "2026-04", "3.9"), ("AU", "2026-05", "4.0")])
+    with pytest.raises(ValueError, match="months of a quarter differ"):
+        bis_cpi.parse(bad, "AU", quarterly=True)
+
+
+def test_quarterly_lag_runs_from_the_quarters_end():
+    au, us = BY_ID["au.cpi.headline.bis"], BY_ID["us.cpi.headline.bis"]
+    assert b.period_end(au, date(2026, 4, 1)) == date(2026, 6, 30)
+    assert b.period_end(us, date(2026, 4, 1)) == date(2026, 4, 30)
+    kf, basis, _ = b._known_from_first(au, b.Obs(date(2026, 4, 1), 3.9), {})
+    assert kf == date(2026, 7, 30) and basis == "lag_rule"

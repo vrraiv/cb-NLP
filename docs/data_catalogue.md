@@ -43,7 +43,11 @@ Macroeconomic data (inflation so far) is described in [Macro data](#macro-data) 
     Crawl-delay (ECB and Norges Bank ask for 5 s);
   - applies robots.txt as RFC 9309 defines it: the most specific rule wins, and the file is
     read whatever its Content-Type;
-  - never retries or works around 403, 429 or challenge pages.
+  - never retries or works around 403 or challenge pages;
+  - retries a 429 only after the wait the server asks for, and reports it as blocked when that
+    is over a minute;
+  - keeps to published quotas: the OECD API allows 60 downloads an hour, so `sdmx.oecd.org`
+    gets one request a minute, and a 429 there is retried once, an hour later.
 - **Raw layer.**
   - `data/raw/banks/<bank>/<doc_type>/` holds the bytes exactly as served.
   - `manifest.jsonl` logs every fetch.
@@ -371,11 +375,11 @@ manifest; API keys come from `.env` and are redacted from everything stored.
 
 | Table | Rows | Contents |
 |---|---:|---|
-| `macro_series` | 29 | one row per series: source, code, frequency, units, seasonal adjustment |
+| `macro_series` | 59 | one row per series: source, code, frequency, units, seasonal adjustment |
 | `macro_series_roles` | 17 | the role a bank gives a series (`target`, `preferred_core`, `watched`), with dates and citations |
-| `macro_observations` | 41,092 | values by period and vintage; `known_from` is the first date a value was public |
+| `macro_observations` | 92,983 | values by period and vintage; `known_from` is the first date a value was public |
 | `macro_releases` | 133 | Statistics Canada release dates |
-| `meeting_macro` | 2,740 | for each Fed, ECB and BoC meeting, the latest value of each series known before the announcement |
+| `meeting_macro` | 5,630 | for each meeting of the 10 banks other than the RBI, the latest value of each own-economy series known before the announcement; `chg_6m_pp` is the 6-month change of a rate series in points |
 
 | Economy | Headline | Core | Vintages |
 |---|---|---|---|
@@ -388,6 +392,36 @@ manifest; API keys come from `.env` and are redacted from everything stored.
 - **Approximate dates (flagged `known_from_approx`):** core series without vintages use release
   lags (Canada 23 days, euro area 4 days); OECD editions count from the first day of the next
   month; Canadian release dates before 2007 use the lag rule.
+- **Unemployment and real GDP, 10 economies** (`<economy>.unemp.rate.stes`,
+  `<economy>.gdp.real.stes`): every monthly edition of the OECD revisions database
+  (`DSD_STES_REVISIONS`), reference periods from 2005, one file per economy
+  (`uv run python -m cb_nlp.ingest.macro oecd`: 10 of the API's 60 downloads an hour).
+  Unemployment is monthly (Switzerland quarterly) in % of the labour force; GDP is quarterly,
+  volume in national currency. The euro area is EA19 in editions 2015-02 to 2023-03 and EA20
+  from 2023-04 (the first edition is 2015-02, so the ECB's January 2015 meeting has no row).
+  No India: no unemployment and no GDP editions after 2015.
+  - **Staleness.** With the edition rule, the latest unemployment month at a meeting starts
+    about 3 to 3.5 months before it (Switzerland 8.6) and the latest GDP quarter about 6.5 to
+    7.6 months before, roughly one month and one quarter older than what the bank saw.
+  - **Growth across benchmark revisions.** An edition carries the whole history and a row is
+    stored only when a value changes, so a meeting's as-of slice is the content of one edition
+    and growth is taken inside it whatever the regime labels (checked against the raw editions
+    at every meeting: one difference in 5,764 values, a Swiss quarter one edition dropped).
+    This fills GDP growth at 4 meetings (Banxico 2017-12-14, ECB 2017-09-07 and 2017-10-26,
+    SNB 2016-03-17) that the label check left null.
+  - **Interpolation.** A single missing month of a monthly rate series is the mean of its two
+    neighbours, flagged `chg_6m_interpolated`: only US unemployment for October 2025 (never
+    published), used once (the Fed's 2026-06-17 meeting).
+  - **CPI is not taken from these editions**: the OECD stopped updating it for Japan
+    (2021-06), Mexico (2024-07), the euro area, Switzerland and Norway (2025-12), in its prices
+    dataflow too.
+- **Headline CPI inflation, 10 economies** (`<economy>.cpi.headline.bis`): the BIS long CPI
+  series, year-on-year change (`WS_LONG_CPI`, unit 771), monthly, one request
+  (`uv run python -m cb_nlp.ingest.macro bis_cpi`). Latest values only: `known_from` is the
+  period end plus 30 days (flagged approximate), later than every one of these economies
+  publishes; headline CPI is rarely revised. The latest month at a meeting starts about 2.5
+  months before it. Australia is read as quarterly (the BIS repeats each quarter over its
+  months) with the lag from the quarter's end.
 - **Same-day releases** are excluded from `meeting_macro` and flagged.
 - **Revisions:** at Fed meetings the as-known core PCE inflation differs from today's figure by
   0.14 pp on average (up to 0.66); ECB headline HICP 0.03 (up to 0.29); Canadian CPI is

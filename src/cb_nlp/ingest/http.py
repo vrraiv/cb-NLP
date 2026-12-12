@@ -8,6 +8,12 @@ the caller decides what a 404 means and records it in the manifest.
 Bot protection is *not* worked around. A 403, a 429 that persists, or a challenge page is
 reported as ``blocked`` and is never retried; after a few in a row the host is not contacted
 again in this run.
+
+Rate limits. A 429 is retried only after the wait the server asks for (``Retry-After``) or a
+short backoff; a ``Retry-After`` longer than ``MAX_INLINE_WAIT`` is not waited out but reported
+as blocked. Hosts with a published quota are in ``HOST_POLICIES``: the OECD's API allows 60
+downloads an hour and asks for an hour's wait after a 429, so ``sdmx.oecd.org`` gets one
+request a minute and a single retry an hour after a 429.
 """
 
 from __future__ import annotations
@@ -29,7 +35,28 @@ MIN_INTERVAL = 1.0  # seconds between requests to one host
 RETRIES = 5
 TIMEOUT = (10, 60)  # (connect, read); the read timeout catches mid-transfer stalls
 BLOCKED_STREAK_LIMIT = 3
+MAX_INLINE_WAIT = 60.0  # longest Retry-After waited out inside a run, unless a host policy says
 _RETRY_STATUS = {500, 502, 503, 504}
+
+
+@dataclass(frozen=True)
+class HostPolicy:
+    """A host's published limits: ``min_interval`` seconds between requests, and after a 429
+    one retry, ``wait_after_429`` seconds later (or the server's ``Retry-After``, if longer)."""
+
+    min_interval: float
+    wait_after_429: float
+
+
+# OECD Data Explorer API ("API best practices and recommendations", oecd.org, 2024-11; text
+# supplied by the user, the page refuses automated fetches): "a limit of 60 data downloads per
+# hour", which also counts CSV downloads from the Data Explorer web interface; requests over it
+# are temporarily blocked (retry in one hour, per the user). VPN and anonymised sources are
+# refused, and some query parameters are restricted. The page recommends checking a dataset's
+# `contentconstraint` (ValidFrom = last update) before downloading it again.
+HOST_POLICIES: dict[str, HostPolicy] = {
+    "sdmx.oecd.org": HostPolicy(min_interval=3600 / 60, wait_after_429=3600.0),
+}
 
 
 @dataclass
@@ -63,8 +90,10 @@ class HttpClient:
         retries: int = RETRIES,
         timeout: tuple[float, float] = TIMEOUT,
         session: requests.Session | None = None,
+        host_policies: dict[str, HostPolicy] | None = None,
     ) -> None:
         self.min_interval = min_interval
+        self.host_policies = HOST_POLICIES if host_policies is None else host_policies
         self.retries = retries
         self.timeout = timeout
         self.session = session or requests.Session()
@@ -78,7 +107,12 @@ class HttpClient:
     # -- politeness -------------------------------------------------------------------------
     def _throttle(self, host: str) -> None:
         with self._lock:
-            gap = max(self.min_interval, self._delay.get(host, 0.0))
+            policy = self.host_policies.get(host)
+            gap = max(
+                self.min_interval,
+                self._delay.get(host, 0.0),
+                policy.min_interval if policy else 0.0,
+            )
             wait = self._last.get(host, 0.0) + gap - time.monotonic()
             if wait > 0:
                 time.sleep(wait)
@@ -151,6 +185,8 @@ class HttpClient:
             return Result(url, 0, error="disallowed by robots.txt")
 
         last_error = "no attempt made"
+        policy = self.host_policies.get(host)
+        waited_429 = False
         for attempt in range(1, self.retries + 1):
             self._throttle(host)
             try:
@@ -168,7 +204,24 @@ class HttpClient:
                 if blocked and status != 429:
                     self._blocked_streak[host] = self._blocked_streak.get(host, 0) + 1
                     return Result(url, status, body, ctype, f"blocked (HTTP {status})", True)
-                if status == 429 or status in _RETRY_STATUS:
+                if status == 429:
+                    last_error = "HTTP 429"
+                    asked = float(retry_after) if retry_after.isdigit() else 0.0
+                    if policy is not None:
+                        if waited_429:
+                            break  # one retry after the host's wait; a second 429 is a block
+                        delay, waited_429 = max(asked, policy.wait_after_429), True
+                    else:
+                        delay = asked or min(2**attempt, 30)
+                        if delay > MAX_INLINE_WAIT:
+                            break  # the server asks for longer than a run should wait
+                    log.warning(
+                        "%s: HTTP 429, attempt %d/%d; waiting %.0f s", url, attempt,
+                        self.retries, delay,
+                    )  # fmt: skip
+                    time.sleep(delay)
+                    continue
+                if status in _RETRY_STATUS:
                     last_error = f"HTTP {status}"
                     delay = float(retry_after) if retry_after.isdigit() else min(2**attempt, 30)
                     log.warning("%s: %s, attempt %d/%d", url, last_error, attempt, self.retries)

@@ -34,7 +34,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from cb_nlp.ingest.macro import eurostat, fred, oecd, rtd
+from cb_nlp.ingest.macro import bis_cpi, eurostat, fred, oecd, rtd
 from cb_nlp.ingest.macro.catalogue import ROLES, SERIES, Role, SeriesSpec
 from cb_nlp.ingest.macro.store import MACRO_RAW
 from cb_nlp.paths import PROCESSED, ROOT
@@ -53,6 +53,14 @@ WDS_CALENDAR_SRC = (
 
 def month_end(d: date) -> date:
     return date(d.year, d.month, calendar.monthrange(d.year, d.month)[1])
+
+
+def period_end(spec: SeriesSpec, start: date) -> date:
+    """Last day of the period starting on ``start``: its month, or its quarter."""
+    if spec.frequency == "Q":
+        k = start.year * 12 + start.month - 1 + 2
+        return month_end(date(k // 12, k % 12 + 1, 1))
+    return month_end(start)
 
 
 # --------------------------------------------------------------------------------------------
@@ -165,6 +173,9 @@ def read_obs(spec: SeriesSpec, snap: Snapshot) -> list[Obs]:
                     p.get("releaseTime"),
                 )
             )
+    elif spec.source == "bis":
+        quarterly = spec.frequency == "Q"
+        out += [Obs(p, v) for p, v in bis_cpi.parse(raw, spec.raw_key, quarterly)]
     else:
         rows = eurostat.jsonstat_series(json.loads(raw))[spec.raw_key]
         last = max((t for t, v, _ in rows if v is not None), default=None)
@@ -279,7 +290,7 @@ def _known_from_first(
     spec: SeriesSpec, o: Obs, rel: dict[tuple[str, date], date]
 ) -> tuple[date, str, str | None]:
     """(known_from, basis, flag) for a period seen for the first time."""
-    end = month_end(o.period)
+    end = period_end(spec, o.period)
     lo, hi = PLAUSIBLE_RELEASE_DAYS
     if spec.source_code == CA_ANCHOR and o.release_time:
         rd = date.fromisoformat(o.release_time[:10])
@@ -447,7 +458,7 @@ def build_vintage_observations(spec, manifest, repo_root=ROOT):
                 None,
                 "known_from_approx",
             )
-            for x in oecd.parse_oecd(sn.path.read_bytes())
+            for x in oecd.parse_oecd(sn.path.read_bytes(), spec.raw_key)
         ]
         return _finish(rows)
     return None
@@ -540,7 +551,7 @@ def build_series(manifest: list[dict], repo_root: Path = ROOT) -> pd.DataFrame:
                 "variant": s.variant,
                 "title": s.title,
                 "definition": s.definition,
-                "frequency": "M",
+                "frequency": s.frequency,
                 "measure": s.measure,
                 "unit": s.unit,
                 "base_period": s.base_period,
