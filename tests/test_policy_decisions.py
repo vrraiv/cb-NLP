@@ -379,3 +379,17 @@ def test_tail_fill_takes_the_level_from_the_meetings_own_statement():
     assert out[-1] == Obs(date(2026, 11, 26), 3.25, "statement_text:bok_20261126")
     r = rows_by_id(pdn.build_bank("bok", out, meetings, ONE, filled=filled))
     assert r["bok_20261126"]["action"] == "hike" and r["bok_20261126"]["change_bp"] == 25.0
+
+
+def test_decided_level_takes_the_midpoint_of_a_target_range():
+    # The Fed series is the midpoint; the top of the range would make a 25bp hike 37.5bp.
+    fed = (
+        "In support of its goals, the Committee decided to raise the target range for the "
+        "federal funds rate by 1/4 percentage point to 4 to 4-1/4 percent."
+    )
+    assert pdn.decided_level("fed", fed) == 4.125
+    assert pdn.decided_level("fed", fed.replace("to 4 to 4-1/4", "at 3-3/4 to 4")) == 3.875
+    assert pdn.decided_level("bok", "raise the Base Rate from 3.00% to 3.25%.") == 3.25
+    assert pdn.decided_level("bok", "raise the Base Rate from 3 to 3.25%.") == 3.25
+    assert pdn.decided_level("boe", "voted to increase Bank Rate by 0.25 percentage points, "
+                             "to 4%. Bank Rate rose from 3.75% to 4%.") == 4.0  # fmt: skip

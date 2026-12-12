@@ -414,9 +414,22 @@ _DECIDED = re.compile(rf"\b(?:to|at)\s+({_NUM}){_PCT}")
 
 
 def decided_level(bank: str, text: str) -> float | None:
-    """The level the rate was set to: the last "to X%" / "at X%" in the rate sentence."""
-    found = _DECIDED.findall(_rate_sentence(bank, text) or "")
-    return _number(found[-1]) if found else None
+    """The level the rate was set to: the last "to X%" / "at X%" in the rate sentence, or the
+    midpoint of the range it ends ("to 4 to 4-1/4 percent"), since the series carries
+    midpoints for target ranges."""
+    sent = _rate_sentence(bank, text) or ""
+    found = list(_DECIDED.finditer(sent))
+    if not found:
+        return None
+    last = found[-1]
+    for r in _RANGE.finditer(sent):
+        lo, hi = _number(r.group(1)), _number(r.group(2))
+        between = sent[r.end(1) : r.start(2)]  # " to " for a range, "% to " for "from x% to y%"
+        after_from = sent[: r.start()].rstrip().lower().endswith("from")
+        if (r.start() <= last.start(1) < r.end() and between.strip() == "to"
+                and not after_from and hi > lo):  # fmt: skip
+            return round((lo + hi) / 2, 4)
+    return _number(last.group(1))
 
 
 def stated_action(bank: str, text: str) -> str | None:
