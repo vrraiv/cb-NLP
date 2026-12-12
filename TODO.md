@@ -130,6 +130,13 @@ your input or your work, **[later]** not needed for version 1.
      the Bank of Japan's entry in the deliberation panel.
    - [x] **Press-conference opening statements** (7 banks) in `meeting_signals` and the panel;
      no gain on the 146 meetings that can be scored. Answers still need track A, step 10.
+   - [x] **Prospective forecasts.** `cb_nlp.signals.forecast` gives cut, hold and hike
+     probabilities for upcoming meetings (last decision; plus statement stance; plus the other
+     banks' decisions) and logs them to `data/forecasts/forecasts.csv`; `score` scores them once
+     decided. Details under `data/forecasts/forecasts.csv` in `docs/data_catalogue.md`.
+   - [ ] **[you] Market pricing** for the same meetings, as `model = market` rows in the log
+     (no OIS curves from Bloomberg here). Run `predict` after a refresh and commit the log before
+     each announcement.
    - [ ] **[later] What divergence is for.** Test `deviation` against later moves in exchange
      rates and yield differentials (needs track C, step 6), not only the bank's own decision.
 

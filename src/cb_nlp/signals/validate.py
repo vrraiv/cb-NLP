@@ -117,16 +117,21 @@ MIN_SENTENCES = 5
 RESULTS = PROCESSED / "validation_outcome.json"
 
 
-def targets(decisions: pd.DataFrame, meetings: pd.DataFrame) -> pd.DataFrame:
-    """Meetings with a decision and a previous decision at the same bank."""
+def targets(
+    decisions: pd.DataFrame, meetings: pd.DataFrame, pending: frozenset[str] = frozenset()
+) -> pd.DataFrame:
+    """Meetings with a decision and a previous decision at the same bank. Meetings in
+    ``pending`` (not yet decided; :mod:`.forecast`) stay without a decision: ``pending`` is
+    True and ``y`` is -1, which no fit may see."""
     rows = decisions[["meeting_id", "bank", "action"]].merge(
         meetings[["meeting_id", "announcement_date", "unscheduled"]], on="meeting_id"
     )
     rows["announcement_date"] = pd.to_datetime(rows["announcement_date"])
     rows = rows.sort_values(["bank", "announcement_date"]).reset_index(drop=True)
     rows["prev_action"] = rows.groupby("bank")["action"].shift(1)
-    rows = rows[rows["action"].notna() & rows["prev_action"].notna()].copy()
-    rows["y"] = rows["action"].map(ACTIONS).astype(int)
+    rows["pending"] = rows["meeting_id"].isin(pending) & rows["action"].isna()
+    rows = rows[(rows["action"].notna() | rows["pending"]) & rows["prev_action"].notna()].copy()
+    rows["y"] = rows["action"].map(ACTIONS).fillna(-1).astype(int)
     rows["prev_cut"] = (rows["prev_action"] == "cut").astype(float)
     rows["prev_hike"] = (rows["prev_action"] == "hike").astype(float)
     return rows.reset_index(drop=True)
@@ -186,16 +191,23 @@ def specifications() -> dict[str, tuple[list[str], list[str]]]:
 
 def others_action(rows: pd.DataFrame) -> pd.Series:
     """The mean of the other banks' latest decisions (cut -1, hold 0, hike +1) announced before
-    each target, among the targets themselves."""
+    each target, among the targets themselves (pending ones count as targets, not as
+    decisions)."""
+    known = rows[~rows["pending"]] if "pending" in rows else rows
     moves = pd.DataFrame(
-        {"bank": rows["bank"], "move": rows["y"] - 1.0,
-         "release_date": rows["announcement_date"].astype("datetime64[ns]")}
+        {"bank": known["bank"], "move": known["y"] - 1.0,
+         "release_date": known["announcement_date"].astype("datetime64[ns]")}
     )  # fmt: skip
     return panel.others_value(moves, rows, "move")
 
 
-def frame(signals: pd.DataFrame, decisions: pd.DataFrame, meetings: pd.DataFrame) -> pd.DataFrame:
-    """The targets with every column the specifications use: ``z_<role>_<signal>``
+def frame(
+    signals: pd.DataFrame,
+    decisions: pd.DataFrame,
+    meetings: pd.DataFrame,
+    pending: frozenset[str] = frozenset(),
+) -> pd.DataFrame:
+    """The targets (and the ``pending`` meetings of :func:`targets`) with every column the specifications use: ``z_<role>_<signal>``
     (:func:`expanding_z`), ``d_<role>_<signal>`` (:func:`expanding_demean`),
     ``o_<role>_<signal>`` (the other banks' mean, :func:`cb_nlp.signals.panel.others_before`),
     ``z5_`` and ``o5_`` (the same without texts of fewer than ``MIN_SENTENCES`` sentences) and
@@ -204,7 +216,7 @@ def frame(signals: pd.DataFrame, decisions: pd.DataFrame, meetings: pd.DataFrame
     wanted = [c for c in wanted if c != "others_action"]
     columns = {c.split("_", 2)[2] for c in wanted if c[0] != "o"}
     columns |= {f"n_{c.split('_', 2)[2]}" for c in wanted if c.startswith("z5_")}
-    rows = attach(targets(decisions, meetings), signals, sorted(columns))
+    rows = attach(targets(decisions, meetings, pending), signals, sorted(columns))
     rows["others_action"] = others_action(rows)
     for name in wanted:
         kind, source = name.split("_", 1)
